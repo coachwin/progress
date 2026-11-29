@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Progress Tracker</title>
+  <link rel="stylesheet" href="style.css?v=4">
+  <script src="config.js?v=4"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand" id="brand">Progress Tracker</div>
+    <nav id="nav"></nav>
+  </header>
+  <div id="demo-banner" class="demo-banner" hidden>Demo mode: dummy data saved in this browser only. Connect Supabase in config.js to go live.</div>
+  <main id="app"><p class="muted">Loading…</p></main>
+  <div id="toast" class="toast" hidden></div>
+  <div id="lightbox" class="lightbox" hidden><img alt="Progress photo, full size"><button aria-label="Close">×</button></div>
+  <script src="app.js?v=4"></script>
+</body>
+</html>
