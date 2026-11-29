@@ -4,7 +4,7 @@
 const cfg = window.APP_CONFIG || {};
 const DEMO = !cfg.SUPABASE_URL;
 const MEAS = [['waist', 'Waist'], ['hip', 'Hip'], ['chest', 'Chest'], ['arm', 'Arm'], ['thigh', 'Thigh']];
-const UNIT = 'cm';
+const UNIT = 'inches';
 
 // ====================================================================
 // Date helpers — all dates are local calendar dates as "YYYY-MM-DD"
@@ -479,7 +479,7 @@ async function renderLog(live) {
       <p class="small muted" style="margin-top:-4px">${nice(wFrom)} – ${nice(wTo)} · in ${UNIT}. Measure once a week, same time of day.</p>
       <form id="m-form">
         <div class="row">
-          ${MEAS.map(([k, l]) => `<label>${l}<input type="number" step="0.1" min="1" max="300" inputmode="decimal" id="m-${k}" value="${thisWeek?.[k] != null ? fmt(thisWeek[k]) : ''}"></label>`).join('')}
+          ${MEAS.map(([k, l]) => `<label>${l}<input type="number" step="0.1" min="1" max="120" inputmode="decimal" id="m-${k}" value="${thisWeek?.[k] != null ? fmt(thisWeek[k]) : ''}"></label>`).join('')}
         </div>
         <p><button class="btn" type="submit">${thisWeek ? 'Update' : 'Save'} measurements</button></p>
       </form>
