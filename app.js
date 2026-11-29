@@ -49,7 +49,9 @@ function weightStats(weights, goal) {
     first, last, change, count: w.length,
     pct: (change / num(first.kg)) * 100,
     avg7: avg7(w, last.date),
-    toGoal: goal ? num(last.kg) - num(goal) : null,
+    // kg still to go. Works for loss goals (goal below start) and gain goals (goal above start).
+    toGoal: goal ? (num(goal) >= num(first.kg) ? num(goal) - num(last.kg) : num(last.kg) - num(goal)) : null,
+    gaining: goal ? num(goal) > num(first.kg) : false,
   };
 }
 
@@ -631,7 +633,7 @@ async function renderProgress(uid, live, coachMode) {
       <div class="stat"><div class="k">Total change</div><div class="v ${cls(st.change)}">${signed(st.change)}</div><div class="d">kg · ${signed(st.pct)}%</div></div>
       ${wc?.cur ? `<div class="stat"><div class="k">This week's average</div><div class="v">${fmt(wc.cur.avg)}</div><div class="d ${cls(wc.delta)}">${wc.delta === null ? 'kg' : `${signed(wc.delta)} kg vs last week`}</div></div>`
         : `<div class="stat"><div class="k">7-day average</div><div class="v">${fmt(st.avg7)}</div><div class="d">kg</div></div>`}
-      ${profile.goal_weight ? `<div class="stat"><div class="k">To goal (${fmt(profile.goal_weight)} kg)</div><div class="v">${st.toGoal <= 0 ? 'Reached' : fmt(st.toGoal)}</div><div class="d">${st.toGoal <= 0 ? '' : 'kg to go'}</div></div>` : ''}
+      ${profile.goal_weight ? `<div class="stat"><div class="k">To goal (${fmt(profile.goal_weight)} kg)</div><div class="v">${st.toGoal <= 0 ? 'Reached' : fmt(st.toGoal)}</div><div class="d">${st.toGoal <= 0 ? '' : st.gaining ? 'kg to gain' : 'kg to lose'}</div></div>` : ''}
     </div>` : '<div class="card empty">No weigh-ins yet.</div>'}
 
     <div class="card"><h2>Weight trend</h2><div class="chart-box"><canvas id="chart"></canvas></div></div>
