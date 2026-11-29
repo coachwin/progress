@@ -159,3 +159,6 @@ tr.click:hover td { background: var(--bg); }
   nav a, nav button { padding: 6px 7px; font-size: 14px; white-space: nowrap; }
   .stat .v { font-size: 19px; }
 }
+
+/* Sign-in code box */
+.code-input { font-size: 26px; font-weight: 700; letter-spacing: 6px; text-align: center; }

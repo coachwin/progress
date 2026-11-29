@@ -115,8 +115,13 @@ function supabaseApi() {
     async currentUser() { const { data } = await sb.auth.getSession(); return asUser(data.session?.user); },
     // setTimeout: Supabase can deadlock if other calls are awaited inside this callback
     onAuth(cb) { sb.auth.onAuthStateChange((_e, s) => { setTimeout(() => cb(asUser(s?.user)), 0); }); },
+    // Emails a sign-in code (the email template shows {{ .Token }}). The redirect
+    // keeps any link in the email working too, for people who tap it instead.
     async signIn(email) {
       ok(await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname } }));
+    },
+    async verifyCode(email, token) {
+      ok(await sb.auth.verifyOtp({ email, token, type: 'email' }));
     },
     async signOut() { await sb.auth.signOut(); },
     async isCoach() { return !!ok(await sb.rpc('is_coach')); },
@@ -361,27 +366,54 @@ function renderLogin() {
     $('#reset').onclick = () => { api.reset(); toast('Demo data reset'); };
     return;
   }
+  // Step 1: email → we send a code. Step 2: type the code here.
+  // Works inside a home-screen icon too (no link to open in another browser).
+  let saved = '';
+  try { saved = localStorage.getItem('pt-login-email') || ''; } catch {}
   app().innerHTML = `
     <div class="login card">
       <h1>Sign in</h1>
-      <p class="sub">Enter your email and we'll send you a sign-in link. No password needed.</p>
       <form id="login-form">
-        <label>Email<input type="email" id="email" required autocomplete="email" placeholder="you@email.com"></label>
-        <p><button class="btn block" type="submit">Send sign-in link</button></p>
+        <p class="sub">Enter your email and we'll send you a sign-in code. No password needed.</p>
+        <label>Email<input type="email" id="email" required autocomplete="email" inputmode="email" placeholder="you@email.com" value="${esc(saved)}"></label>
+        <p><button class="btn block" type="submit">Send me a code</button></p>
       </form>
-      <div id="sent" hidden>
-        <p><span class="badge good">Link sent</span></p>
-        <p>Check your email (and spam folder) and tap the link. Open it on this same phone or computer.</p>
-      </div>
+      <form id="code-form" hidden>
+        <p class="sub">We emailed a code to <strong id="sent-to"></strong>. Check your spam folder if you don't see it.</p>
+        <label>Code from the email
+          <input type="text" id="code" required inputmode="numeric" autocomplete="one-time-code" maxlength="14" placeholder="123456" class="code-input">
+        </label>
+        <p><button class="btn block" type="submit">Sign in</button></p>
+        <p class="small center"><button type="button" class="btn ghost" id="resend">Send a new code</button> · <button type="button" class="btn ghost" id="change-email">Use a different email</button></p>
+      </form>
     </div>`;
+  const email = () => $('#email').value.trim().toLowerCase();
+  const showCode = () => {
+    $('#login-form').hidden = true; $('#code-form').hidden = false;
+    $('#sent-to').textContent = email(); $('#code').value = ''; $('#code').focus();
+  };
   $('#login-form').onsubmit = e => {
     e.preventDefault();
-    const btn = $('#login-form button');
-    guard(btn, async () => {
-      await api.signIn($('#email').value.trim());
-      $('#login-form').hidden = true; $('#sent').hidden = false;
+    guard($('#login-form button'), async () => {
+      await api.signIn(email());
+      try { localStorage.setItem('pt-login-email', email()); } catch {}
+      showCode();
     });
   };
+  $('#code-form').onsubmit = e => {
+    e.preventDefault();
+    const code = $('#code').value.replace(/\D/g, '');
+    if (code.length < 6) { toast('Enter the code from the email (6 or more numbers)', true); return; }
+    guard($('#code-form button[type=submit]'), async () => {
+      try { await api.verifyCode(email(), code); }
+      catch (err) { throw new Error(/expired|invalid/i.test(err.message || '') ? 'That code is wrong or has expired. Check the latest email, or send a new code.' : err.message); }
+    });
+  };
+  $('#resend').onclick = () => guard($('#resend'), async () => {
+    await api.signIn(email());
+    toast('New code sent');
+  });
+  $('#change-email').onclick = () => { $('#code-form').hidden = true; $('#login-form').hidden = false; $('#email').focus(); };
 }
 
 function profileForm(p, { submitLabel }) {
