@@ -1,851 +1,470 @@
-(() => {
-'use strict';
+import { DEMO, AREAS, SLOTS, api, newId, parse, today, addDays, diffDays, weekNo, num, by, sum, avg7, bodyChange, cleanItems, mealTotals, shrink } from './data.js?v=5';
+import { mountBody } from './body3d.js?v=2';
+import { parseWorkout, parseMeals } from './plan.js?v=1';
 
-const cfg = window.APP_CONFIG || {};
-const DEMO = !cfg.SUPABASE_URL;
-const MEAS = [['waist', 'Waist'], ['hip', 'Hip'], ['chest', 'Chest'], ['arm', 'Arm'], ['thigh', 'Thigh']];
-const UNIT = 'inches';
-
-// ====================================================================
-// Date helpers — all dates are local calendar dates as "YYYY-MM-DD"
-// ====================================================================
-const pad = n => String(n).padStart(2, '0');
-const toStr = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const parse = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
-const today = () => toStr(new Date());
-const addDays = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return toStr(d); };
-const diffDays = (a, b) => Math.round((parse(b) - parse(a)) / 86400000); // b minus a
-const addMonths = (s, n) => {
-  const d = parse(s);
-  const t = new Date(d.getFullYear(), d.getMonth() + n, 1);
-  const last = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate();
-  t.setDate(Math.min(d.getDate(), last));
-  return toStr(t);
-};
-const dayNo = (start, date) => diffDays(start, date) + 1;
-const weekNo = (start, date) => Math.floor(diffDays(start, date) / 7) + 1;
-const weekRange = (start, w) => [addDays(start, (w - 1) * 7), addDays(start, (w - 1) * 7 + 6)];
-const nice = s => parse(s).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
-const niceY = s => parse(s).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
-
-// ====================================================================
-// Calculations
-// ====================================================================
-const num = v => (v === null || v === undefined || v === '' ? null : Number(v));
-const sortBy = (arr, k) => [...arr].sort((a, b) => (a[k] < b[k] ? -1 : a[k] > b[k] ? 1 : 0));
-const mean = xs => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
-
-function avg7(sorted, date) {
-  const from = addDays(date, -6);
-  return mean(sorted.filter(x => x.date >= from && x.date <= date).map(x => num(x.kg)));
-}
-
-function weightStats(weights, goal) {
-  const w = sortBy(weights, 'date');
-  if (!w.length) return null;
-  const first = w[0], last = w[w.length - 1];
-  const change = num(last.kg) - num(first.kg);
-  return {
-    first, last, change, count: w.length,
-    pct: (change / num(first.kg)) * 100,
-    avg7: avg7(w, last.date),
-    // kg still to go. Works for loss goals (goal below start) and gain goals (goal above start).
-    toGoal: goal ? (num(goal) >= num(first.kg) ? num(goal) - num(last.kg) : num(last.kg) - num(goal)) : null,
-    gaining: goal ? num(goal) > num(first.kg) : false,
-  };
-}
-
-function weeklyAverages(weights, start) {
-  const groups = new Map();
-  for (const x of weights) {
-    const wk = weekNo(start, x.date);
-    if (!groups.has(wk)) groups.set(wk, []);
-    groups.get(wk).push(num(x.kg));
-  }
-  const rows = [...groups.entries()].sort((a, b) => a[0] - b[0]).map(([week, xs]) => ({
-    week, n: xs.length, avg: mean(xs), min: Math.min(...xs), max: Math.max(...xs),
-  }));
-  rows.forEach((r, i) => { r.delta = i ? r.avg - rows[i - 1].avg : null; });
-  return rows;
-}
-
-// Photo days: day 1 and day 21 of every month, counted from the client's start date.
-// Returns every due date up to and including the first one after `ref`.
-function photoSchedule(start, ref) {
-  const out = [];
-  for (let k = 0; k < 240; k++) {
-    const d1 = addMonths(start, k);
-    for (const [due, label] of [[d1, `Month ${k + 1} · Day 1`], [addDays(d1, 20), `Month ${k + 1} · Day 21`]]) {
-      out.push({ due, label });
-      if (due > ref) return out;
-    }
-  }
-  return out;
-}
-
-// ====================================================================
-// Data layer: Supabase (live) or localStorage (demo)
-// ====================================================================
-const KEYS = { weights: 'user_id,date', measurements: 'user_id,week' };
-const BUCKET = 'progress-photos';
-
-// Shrink photos before upload (max 1280px, JPEG). Saves storage and strips
-// hidden location data from phone photos.
-async function shrinkPhoto(file, max = 1280, quality = 0.82) {
-  let bmp;
-  try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
-  catch { throw new Error(`Can't read "${file.name}". Please use JPG or PNG photos.`); }
-  const s = Math.min(1, max / Math.max(bmp.width, bmp.height));
-  const c = document.createElement('canvas');
-  c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
-  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-  bmp.close?.();
-  return new Promise((res, rej) => c.toBlob(b => (b ? res(b) : rej(new Error('Could not process photo'))), 'image/jpeg', quality));
-}
-const blobToDataUrl = b => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); });
-const rid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-
-function supabaseApi() {
-  const sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY, {
-    auth: { flowType: 'implicit', persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
-  });
-  const ok = ({ data, error }) => { if (error) throw error; return data; };
-  const asUser = u => (u ? { id: u.id, email: u.email } : null);
-  return {
-    async currentUser() { const { data } = await sb.auth.getSession(); return asUser(data.session?.user); },
-    // setTimeout: Supabase can deadlock if other calls are awaited inside this callback
-    onAuth(cb) { sb.auth.onAuthStateChange((_e, s) => { setTimeout(() => cb(asUser(s?.user)), 0); }); },
-    // Emails a sign-in code (the email template shows {{ .Token }}). The redirect
-    // keeps any link in the email working too, for people who tap it instead.
-    async signIn(email) {
-      ok(await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname } }));
-    },
-    async verifyCode(email, token) {
-      ok(await sb.auth.verifyOtp({ email, token, type: 'email' }));
-    },
-    async signOut() { await sb.auth.signOut(); },
-    async isCoach() { return !!ok(await sb.rpc('is_coach')); },
-    async getProfile(id) { return ok(await sb.from('profiles').select('*').eq('id', id).maybeSingle()); },
-    async saveProfile(row) { ok(await sb.from('profiles').upsert(row, { onConflict: 'id' })); },
-    async listProfiles() { return ok(await sb.from('profiles').select('*').order('full_name')); },
-    async list(table, uid) {
-      const all = [];
-      for (let from = 0; ; from += 1000) {
-        let q = sb.from(table).select('*').range(from, from + 999);
-        if (uid) q = q.eq('user_id', uid);
-        const rows = ok(await q);
-        all.push(...rows);
-        if (rows.length < 1000) return all;
-      }
-    },
-    async upsert(table, row) { ok(await sb.from(table).upsert(row, { onConflict: KEYS[table] })); },
-    async remove(table, match) { ok(await sb.from(table).delete().match(match)); },
-    // Photos: rows in "photos" + files in the private bucket, shown via 1-hour signed links
-    async listPhotos(uid) {
-      const rows = ok(await sb.from('photos').select('*').eq('user_id', uid).order('created_at'));
-      if (!rows.length) return rows;
-      const signed = ok(await sb.storage.from(BUCKET).createSignedUrls(rows.map(r => r.path), 3600));
-      const byPath = Object.fromEntries(signed.map(s => [s.path, s.signedUrl]));
-      return rows.map(r => ({ ...r, url: byPath[r.path] }));
-    },
-    async uploadPhoto(uid, due, blob) {
-      const path = `${uid}/${due}/${rid()}.jpg`;
-      ok(await sb.storage.from(BUCKET).upload(path, blob, { contentType: 'image/jpeg' }));
-      const { error } = await sb.from('photos').insert({ user_id: uid, due_date: due, path });
-      if (error) { await sb.storage.from(BUCKET).remove([path]); throw error; }
-    },
-    async deletePhoto(p) {
-      ok(await sb.storage.from(BUCKET).remove([p.path]));
-      ok(await sb.from('photos').delete().eq('id', p.id));
-    },
-  };
-}
-
-function demoApi() {
-  const DB_KEY = 'pt-demo-db-v2', ME_KEY = 'pt-demo-me';
-  localStorage.removeItem('pt-demo-db-v1');
-  const USERS = [
-    { id: 'demo-coach', email: 'coach@demo.test', name: 'You (Coach)', coach: true },
-    { id: 'demo-alice', email: 'alice@demo.test', name: 'Alice Tan' },
-    { id: 'demo-ben', email: 'ben@demo.test', name: 'Ben Lim' },
-    { id: 'demo-chloe', email: 'chloe@demo.test', name: 'Chloe Wong (new, not set up)' },
-  ];
-  const listeners = [];
-
-  function seed() {
-    const t = today();
-    const db = { profiles: [], weights: [], measurements: [], photos: [] };
-    db.profiles.push({ id: 'demo-coach', email: 'coach@demo.test', full_name: 'Coach', start_date: null, goal_weight: null });
-    db.profiles.push({ id: 'demo-chloe', email: 'chloe@demo.test', full_name: null, start_date: null, goal_weight: null });
-    // Alice: started 47 days ago, steady loss, logs nearly every day
-    const aStart = addDays(t, -46);
-    db.profiles.push({ id: 'demo-alice', email: 'alice@demo.test', full_name: 'Alice Tan', start_date: aStart, goal_weight: 62 });
-    for (let i = 0; i <= 46; i++) {
-      if (i % 9 === 4) continue; // a few missed days
-      const kg = 71.8 - i * 0.075 + Math.sin(i * 1.7) * 0.35;
-      db.weights.push({ user_id: 'demo-alice', date: addDays(aStart, i), kg: Math.round(kg * 10) / 10 });
-    }
-    for (let w = 1; w <= 7; w++) {
-      db.measurements.push({
-        user_id: 'demo-alice', week: w, date: addDays(aStart, (w - 1) * 7),
-        waist: 84 - w * 0.7, hip: 101 - w * 0.5, chest: 93 - w * 0.3, arm: 30.5 - w * 0.2, thigh: 58 - w * 0.3,
-      });
-    }
-    // Placeholder "photos" for Alice's past photo days (real photos are uploaded by the coach)
-    photoSchedule(aStart, t).filter(p => p.due < addDays(t, -2)).forEach((p, i) => {
-      ['Front', 'Side', 'Back'].forEach(view => db.photos.push({
-        id: rid(), user_id: 'demo-alice', due_date: p.due, path: placeholderPhoto(view, p.label, i), created_at: new Date().toISOString(),
-      }));
-    });
-    // Ben: started 12 days ago, hasn't logged today, no measurements this week
-    const bStart = addDays(t, -11);
-    db.profiles.push({ id: 'demo-ben', email: 'ben@demo.test', full_name: 'Ben Lim', start_date: bStart, goal_weight: 80 });
-    for (let i = 0; i <= 10; i++) {
-      if (i === 5) continue;
-      const kg = 88.4 - i * 0.12 + Math.cos(i * 2.1) * 0.4;
-      db.weights.push({ user_id: 'demo-ben', date: addDays(bStart, i), kg: Math.round(kg * 10) / 10 });
-    }
-    db.measurements.push({ user_id: 'demo-ben', week: 1, date: bStart, waist: 98, hip: 104, chest: 105, arm: 35, thigh: 62 });
-    return db;
-  }
-
-  function placeholderPhoto(view, label, shade) {
-    const c = document.createElement('canvas'); c.width = 240; c.height = 320;
-    const g = c.getContext('2d');
-    g.fillStyle = ['#dbe4f3', '#d5e8dc', '#efe2cf', '#e7d9ef'][shade % 4]; g.fillRect(0, 0, 240, 320);
-    g.fillStyle = 'rgba(0,0,0,.18)'; // simple figure
-    g.beginPath(); g.arc(120, 70, 28, 0, Math.PI * 2); g.fill();
-    g.fillRect(85 + shade * 2, 105, 70 - shade * 4, 120); g.fillRect(90, 225, 25, 75); g.fillRect(125, 225, 25, 75);
-    g.fillStyle = '#334'; g.font = 'bold 18px sans-serif'; g.textAlign = 'center';
-    g.fillText(view, 120, 30); g.font = '12px sans-serif'; g.fillText(label, 120, 312);
-    return c.toDataURL('image/jpeg', 0.7);
-  }
-
-  let db = JSON.parse(localStorage.getItem(DB_KEY) || 'null');
-  if (!db) { db = seed(); localStorage.setItem(DB_KEY, JSON.stringify(db)); }
-  const save = () => localStorage.setItem(DB_KEY, JSON.stringify(db));
-  const meUser = () => USERS.find(u => u.id === localStorage.getItem(ME_KEY)) || null;
-  // Same rule as the database: your own rows, or everything if you are a coach
-  const can = uid => { const me = meUser(); return !!me && (me.coach || me.id === uid); };
-  const deny = () => { throw new Error('Not allowed'); };
-  const emit = () => listeners.forEach(cb => cb(meUser() && { id: meUser().id, email: meUser().email }));
-  const keyFields = t => KEYS[t].split(',');
-  const clone = x => JSON.parse(JSON.stringify(x));
-
-  return {
-    demoUsers: USERS,
-    async currentUser() { const me = meUser(); return me && { id: me.id, email: me.email }; },
-    onAuth(cb) { listeners.push(cb); },
-    async signIn(id) { localStorage.setItem(ME_KEY, id); emit(); },
-    async signOut() { localStorage.removeItem(ME_KEY); emit(); },
-    async isCoach() { return !!meUser()?.coach; },
-    async getProfile(id) { return can(id) ? clone(db.profiles.find(p => p.id === id) || null) : null; },
-    async saveProfile(row) {
-      if (!can(row.id)) deny();
-      const p = db.profiles.find(x => x.id === row.id);
-      if (p) Object.assign(p, row); else db.profiles.push({ ...row });
-      save();
-    },
-    async listProfiles() { return clone(db.profiles.filter(p => can(p.id))); },
-    async list(table, uid) { return clone(db[table].filter(r => can(r.user_id) && (!uid || r.user_id === uid))); },
-    async upsert(table, row) {
-      if (!can(row.user_id)) deny();
-      const k = keyFields(table);
-      const ex = db[table].find(r => k.every(f => r[f] === row[f]));
-      if (ex) Object.assign(ex, row); else db[table].push({ ...row });
-      save();
-    },
-    async remove(table, match) {
-      db[table] = db[table].filter(r => !(can(r.user_id) && Object.entries(match).every(([k, v]) => r[k] === v)));
-      save();
-    },
-    async listPhotos(uid) { return this.list('photos', uid).then(rs => rs.map(r => ({ ...r, url: r.path }))); },
-    async uploadPhoto(uid, due, blob) {
-      if (!meUser()?.coach) deny();
-      const row = { id: rid(), user_id: uid, due_date: due, path: await blobToDataUrl(blob), created_at: new Date().toISOString() };
-      db.photos.push(row);
-      try { save(); } catch { db.photos.pop(); throw new Error('Demo storage is full. Use "Reset demo data" on the sign-in page.'); }
-    },
-    async deletePhoto(p) {
-      if (!meUser()?.coach) deny();
-      db.photos = db.photos.filter(r => r.id !== p.id); save();
-    },
-    reset() { localStorage.removeItem(DB_KEY); db = seed(); save(); },
-  };
-}
-
-const api = DEMO ? demoApi() : supabaseApi();
-
-// ====================================================================
-// UI helpers
-// ====================================================================
-const $ = (sel, root = document) => root.querySelector(sel);
-const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const fmt = (n, d = 1) => (n === null || n === undefined || Number.isNaN(n) ? '–' : Number(n).toFixed(d));
-const signed = (n, d = 1) => (n === null || n === undefined ? '–' : (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n).toFixed(d));
-const cls = n => (n === null || n === undefined || Math.abs(n) < 0.05 ? '' : n < 0 ? 'down' : 'up');
-const app = () => $('#app');
+const f1 = n => (n === null || n === undefined ? '–' : Number(n).toFixed(1));
+const int = n => Math.round(n || 0).toLocaleString('en');
+const day = (s, o = { weekday: 'short', day: 'numeric', month: 'short' }) => parse(s).toLocaleDateString('en-GB', o);
+const dayName = s => (s === today() ? 'Today' : s === addDays(today(), -1) ? 'Yesterday' : day(s));
+const change = n => (n === null ? '–' : Math.abs(n) < 0.05 ? 'No change' : `${f1(Math.abs(n))} ${n > 0 ? 'lost' : 'gained'}`);
+const macros = r => `${int(r.protein_g)} g protein · ${int(r.carbs_g)} g carbs · ${int(r.fibre_g)} g fibre`;
+const totals = ms => Object.fromEntries(['kcal', 'protein_g', 'carbs_g', 'fibre_g'].map(k => [k, sum(ms, k)]));
+const litres = ml => `${Number(((ml || 0) / 1000).toFixed(2))} L`;
+const WATER_GOAL = 4000; // when the coach hasn't set one
+const app = $('#app'), sheet = $('#sheet');
 
-let toastTimer;
-function toast(msg, isError) {
-  const t = $('#toast');
-  t.textContent = msg; t.className = 'toast' + (isError ? ' error' : ''); t.hidden = false;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, isError ? 5000 : 2200);
+const ICON = {
+  plate: '<svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="19" fill="#fff" stroke="#111" stroke-width="2"/><path d="M24 11a13 13 0 0 1 13 13H24z" fill="#ffd200"/><path d="M37 24a13 13 0 0 1-13 13V24z" fill="#e30613"/><path d="M24 37a13 13 0 0 1 0-26z" fill="#2f8f57"/></svg>',
+  shake: '<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M14 15h20l-2.6 28H16.600z" fill="#fff" stroke="#111" stroke-width="2"/><path d="M15.300 26h17.400l-1.500 15.200H16.800z" fill="#e30613"/><path d="M12 9h24v6H12z" fill="#111"/><path d="M27 9V4h7" fill="none" stroke="#111" stroke-width="2.500"/></svg>',
+  camera: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.600"/></svg>',
+};
+
+const S = { user: null, coach: false, profile: null, view: 'today', date: today(), client: null, days: 10, mode: 'compare', kind: 'meal' };
+let tok = 0, body = null, toastT;
+
+function toast(msg, bad) {
+  const t = $('#toast'); t.textContent = msg; t.className = bad ? 'bad' : ''; t.hidden = false;
+  if (sheet.open) sheet.append(t); else document.body.append(t);
+  clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, bad ? 5500 : 2400);
 }
-async function guard(btn, fn) {
-  if (btn) btn.disabled = true;
-  try { await fn(); } catch (e) { console.error(e); toast(e.message || 'Something went wrong', true); }
-  finally { if (btn) btn.disabled = false; }
+async function busy(btn, fn) {
+  if (btn?.disabled) return;
+  if (btn) { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); }
+  try { await fn(); } catch (e) { console.error(e); toast(e.message || 'Something went wrong. Try again.', true); }
+  finally { if (btn) { btn.disabled = false; btn.removeAttribute('aria-busy'); } }
 }
-
-// ====================================================================
-// App state, routing
-// ====================================================================
-const S = { user: null, coach: false, profile: null };
-let renderTok = 0;
-let chart = null;
-
-async function loadSession(user) {
-  S.user = user;
-  S.coach = false; S.profile = null;
-  if (user) {
-    S.coach = await api.isCoach();
-    S.profile = await api.getProfile(user.id);
-  }
+// Delete needs two taps, so nobody removes something by accident
+function twoTap(btn, fn) {
+  const label = btn.textContent;
+  btn.onclick = () => {
+    if (btn.dataset.sure) return busy(btn, fn);
+    btn.dataset.sure = 1; btn.textContent = 'Tap again to delete';
+    setTimeout(() => { delete btn.dataset.sure; btn.textContent = label; }, 3500);
+  };
 }
-
-function route() { return location.hash.replace(/^#\/?/, '').split('/'); }
-
-function setNav(items) {
-  const cur = route()[0] === 'client' ? 'clients' : route()[0];
-  $('#nav').innerHTML = items.map(([href, label], i) =>
-    `<a href="#/${href}" class="${cur === href || (!cur && i === 0) ? 'active' : ''}">${label}</a>`).join('') +
-    (S.user ? '<button id="signout">Sign out</button>' : '');
-  const so = $('#signout');
-  if (so) so.onclick = () => guard(so, () => api.signOut());
+function openSheet(html) {
+  sheet.innerHTML = `<button class="x" id="sheet-close" aria-label="Close">×</button>${html}`;
+  $('#sheet-close').onclick = () => sheet.close();
+  if (!sheet.open) sheet.showModal();
+  sheet.scrollTop = 0;
 }
+sheet.addEventListener('click', e => { if (e.target === sheet) sheet.close(); });
+sheet.addEventListener('close', () => { document.body.append($('#toast')); });
 
+const uid = () => (S.coach ? S.client : S.user.id);
+function go(view, extra = {}) { Object.assign(S, { view }, extra); scrollTo(0, 0); render(); }
+
+// ------------------------------------------------------------ screens
 async function render() {
-  const tok = ++renderTok;
-  const live = () => tok === renderTok;
-  if (chart) { chart.destroy(); chart = null; }
+  const my = ++tok, live = () => my === tok;
+  body?.dispose(); body = null;
+  const nav = $('#nav');
+  if (!S.user) { nav.hidden = true; return login(); }
+  if (!S.coach && !S.profile?.start_date) { nav.hidden = true; return setup(); }
+  if (S.coach && !S.client) { nav.hidden = true; return clients(live).catch(fail); }
+  nav.hidden = false;
+  $$('button', nav).forEach(b => { b.dataset.view === S.view ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'); b.onclick = () => go(b.dataset.view, { date: today() }); });
+  function fail(e) { console.error(e); if (live()) app.innerHTML = `<section><h1>Couldn't load this</h1><p>${esc(e.message)}</p><button class="btn" id="again">Try again</button></section>`, $('#again').onclick = render; }
   try {
-    if (!S.user) { setNav([]); return renderLogin(); }
-    const [r0, r1] = route();
-    if (S.coach) {
-      setNav([['clients', 'Clients']]);
-      if (r0 === 'client' && r1) return await renderClientDetail(r1, live);
-      return await renderCoach(live);
-    }
-    if (!S.profile?.start_date) { setNav([]); return renderSetup(); }
-    setNav([['log', 'Log'], ['progress', 'My progress']]);
-    if (r0 === 'progress') return await renderProgress(S.user.id, live, false);
-    return await renderLog(live);
-  } catch (e) {
-    console.error(e);
-    if (live()) app().innerHTML = `<div class="card"><h2>Couldn't load</h2><p class="muted">${esc(e.message)}</p></div>`;
-  }
+    const u = uid();
+    const [profile, weights, measurements, meals, targets, plans, seen, water] = await Promise.all([api.profile(u), api.list('weights', { uid: u }), api.list('measurements', { uid: u }), api.list('meals', { uid: u }), api.list('targets', { uid: u }), api.list('plans', { uid: u }), api.list('plan_seen', { uid: u }), api.list('water', { uid: u })]);
+    if (!live()) return;
+    const d = { u, profile: profile || {}, weights: by(weights, 'date'), measurements: by(measurements, 'week'), meals: by(meals, 'time'), target: targets[0] || {}, plans, water };
+    d.isNew = k => { const p = plans.find(x => x.kind === k), s = seen.find(x => x.kind === k); return !!p && (!s || Date.parse(s.version) !== Date.parse(p.updated_at)); };
+    $('[data-view=plan]', nav).classList.toggle('dot', !S.coach && (d.isNew('meal') || d.isNew('workout')));
+    await { today: dayView, plan: planView, diary, body: bodyView }[S.view](d, live);
+  } catch (e) { fail(e); }
 }
 
-// ====================================================================
-// Screens
-// ====================================================================
-function renderLogin() {
+const topRow = d => (S.coach
+  ? `<div class="who"><button class="link" id="back">All clients</button><b>${esc(d.profile.full_name || d.profile.email)}</b><button class="link" id="settings">Targets</button></div>`
+  : `<div class="who"><b>Hi ${esc((d.profile.full_name || '').split(' ')[0])}</b><button class="link" id="out">Sign out</button></div>`);
+function wireTop(d) {
+  if ($('#back')) $('#back').onclick = () => go('today', { client: null });
+  if ($('#settings')) $('#settings').onclick = () => settings(d);
+  if ($('#out')) $('#out').onclick = () => busy($('#out'), () => api.signOut());
+}
+
+const bar = (label, got, goal, unit, id) => `
+  <div class="meter ${id}"><div class="fig"><strong>${int(got)}</strong><span>${goal ? `of ${int(goal)} ${unit}` : unit}</span></div>
+  <div class="track"><i style="width:${goal ? Math.min(100, got / goal * 100) : 0}%"></i></div>
+  <p>${label}${goal ? ` · ${got < goal ? `${int(goal - got)} ${unit === 'kcal' ? '' : 'g '}left` : 'target reached'}` : ''}</p></div>`;
+
+const mealRow = (m, urls) => `
+  <button class="meal" data-meal="${esc(m.id)}">
+    <span class="pic">${m.photo && urls[m.photo] ? `<img src="${esc(urls[m.photo])}" alt="" loading="lazy">` : ICON[m.slot === 'Shake' ? 'shake' : 'plate']}</span>
+    <span class="what"><b>${esc(m.name)}</b><small>${esc(m.slot)} · ${esc(m.time || '')}</small><small>${macros(m)}</small></span>
+    <span class="nums"><b>${int(m.kcal)}</b><small>kcal</small></span>
+  </button>`;
+const urlsFor = meals => api.photoUrls([...new Set(meals.map(m => m.photo).filter(Boolean))]).catch(() => ({}));
+const wireMeals = (d, urls) => $$('[data-meal]').forEach(b => { b.onclick = () => { const m = d.meals.find(x => x.id === b.dataset.meal); mealSheet(d, m, { url: urls[m.photo] }); }; });
+
+async function dayView(d, live) {
+  const t = today(), date = S.date, meals = d.meals.filter(m => m.date === date), urls = await urlsFor(meals);
+  if (!live()) return;
+  const w = d.weights.find(x => x.date === date), prev = d.weights.filter(x => x.date < date).pop();
+  const week = d.profile.start_date ? weekNo(d.profile.start_date, date) : 1, tape = d.measurements.find(m => m.week === week);
+  // Things this client eats often, newest first, one tap to log again
+  const seen = new Set(), again = [];
+  for (const m of [...d.meals].sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time))) {
+    const k = m.name.toLowerCase(); if (seen.has(k)) continue; seen.add(k); again.push(m); if (again.length === 8) break;
+  }
+  app.innerHTML = `
+    <header class="hero">${topRow(d)}
+      <div class="dates"><button id="d-prev" aria-label="Day before">‹</button><h1>${dayName(date)}</h1><button id="d-next" aria-label="Next day" ${date >= t ? 'disabled' : ''}>›</button></div>
+      <div class="meters">${bar('Calories', sum(meals, 'kcal'), d.target.kcal, 'kcal', 'kcal')}${bar('Protein', sum(meals, 'protein_g'), d.target.protein_g, 'g', 'prot')}${bar('Carbs', sum(meals, 'carbs_g'), d.target.carbs_g, 'g', 'carb')}${bar('Fibre', sum(meals, 'fibre_g'), d.target.fibre_g, 'g', 'fib')}</div>
+    </header>
+    <div class="add">
+      <label class="btn big">${ICON.camera}<span>Snap a meal</span><input type="file" id="snap" accept="image/*"></label>
+      <button class="btn line" id="type">Type it</button>
+    </div>
+    ${S.coach ? '' : ['meal', 'workout'].filter(d.isNew).map(k => `<button class="news" data-news="${k}"><b>Your ${k === 'meal' ? 'meal plan' : 'workout'} is updated</b><span>See it</span></button>`).join('')}
+    <div class="cols"><div>
+    <section class="water"><div class="wline"><h2>Water</h2><p id="w-text" aria-live="polite"></p></div><div class="wtrack"><i id="w-bar"></i></div>
+      <div class="wadd">${[[250, 'Glass'], [500, 'Bottle'], [1000, 'Big bottle']].map(([n, l]) => `<button data-ml="${n}"><b>+ ${n < 1000 ? `${n} ml` : '1 L'}</b><small>${l}</small></button>`).join('')}</div><button class="link" id="w-less">Take off 250 ml</button></section>
+    ${again.length ? `<section class="again"><h2>Log again</h2><div class="chips">${again.map((m, i) => `<button data-again="${i}"><b>${esc(m.name)}</b><small>${int(m.kcal)} kcal · ${int(m.protein_g)} g protein</small></button>`).join('')}</div></section>` : ''}
+    <section><h2>${date === t ? "Today's meals" : 'Meals'}</h2>${meals.length ? meals.map(m => mealRow(m, urls)).join('') : '<p class="quiet">Nothing logged yet. Snap your plate and the numbers fill in.</p>'}</section>
+    </div><div>
+    <section><h2>Weight</h2>
+      <form id="weigh"><input id="kg" type="number" inputmode="decimal" step="0.1" min="20" max="400" required aria-label="Weight in kg" value="${w ? f1(w.kg) : ''}" placeholder="${prev ? f1(prev.kg) : '0.0'}"><span>kg</span><button class="btn ${w ? 'line' : ''}">${w ? 'Update' : 'Save'}</button></form>
+      <p class="quiet">${w && prev ? `${change(num(prev.kg) - num(w.kg)).replace(/^([\d.]+)/, '$1 kg')} since ${day(prev.date, { day: 'numeric', month: 'short' })}.` : prev ? `Last time: ${f1(prev.kg)} kg, ${day(prev.date, { day: 'numeric', month: 'short' })}.` : 'Weigh in the morning, before eating.'}</p>
+      ${w ? '<button class="link del" id="del-w">Delete this weigh-in</button>' : ''}</section>
+    <section class="tape-card ${tape ? '' : 'due'}"><div><h2>Week ${week} measurements</h2><p>${tape ? 'Done for this week.' : 'Five tape readings, about 2 minutes.'}</p></div>
+      <button class="btn ${tape ? 'line' : 'dark'}" id="tape">${tape ? 'Edit' : 'Measure'}</button></section>
+    ${S.coach ? '' : '<section id="bell" hidden></section>'}
+    </div></div>`;
+  wireTop(d); wireMeals(d, urls);
+  $$('[data-news]').forEach(b => { b.onclick = () => go('plan', { kind: b.dataset.news }); });
+  if ($('#bell')) bell(d);
+  waterCard(d, date);
+  $('#d-prev').onclick = () => go('today', { date: addDays(date, -1) });
+  $('#d-next').onclick = () => go('today', { date: addDays(date, 1) });
+  $('#snap').onchange = e => { const file = e.target.files[0]; if (file) snap(d, file); e.target.value = ''; };
+  $('#type').onclick = () => mealSheet(d, blank());
+  $('#tape').onclick = () => tapeSheet(d, week, date);
+  $$('[data-again]').forEach(b => { b.onclick = () => busy(b, async () => {
+    const m = again[b.dataset.again];
+    await api.save('meals', { ...pick(m), id: newId(), user_id: d.u, date, time: clock(), photo: null });
+    toast(`${m.name} added`); render();
+  }); });
+  $('#weigh').onsubmit = e => { e.preventDefault(); busy($('#weigh button'), async () => {
+    const kg = num($('#kg').value); await api.save('weights', { user_id: d.u, date, kg }); toast(`${f1(kg)} kg saved`); render();
+  }); };
+  if ($('#del-w')) twoTap($('#del-w'), async () => { await api.remove('weights', { user_id: d.u, date }); toast('Weigh-in deleted'); render(); });
+}
+
+// ------------------------------------------------------------ water
+function waterCard(d, date) {
+  const goal = d.target.water_ml || WATER_GOAL; let ml = d.water.find(x => x.date === date)?.ml || 0, line = Promise.resolve();
+  const draw = () => {
+    if (!$('#w-text')?.isConnected) return;
+    $('#w-text').innerHTML = `<b>${litres(ml)}</b> of ${litres(goal)}${ml >= goal ? ' · done' : ''}`;
+    $('#w-bar').style.width = `${Math.min(100, ml / goal * 100)}%`; $('#w-less').hidden = !ml;
+  };
+  // Shows at once and saves in order, so quick taps all count
+  const add = n => {
+    const next = Math.min(10000, Math.max(0, ml + n)); if (next === ml) return;
+    ml = next; draw();
+    line = line.then(() => api.save('water', { user_id: d.u, date, ml: next })).catch(e => { console.error(e); toast("Couldn't save your water. Check your connection.", true); render(); });
+  };
+  draw();
+  $$('[data-ml]').forEach(b => { b.onclick = () => add(+b.dataset.ml); });
+  $('#w-less').onclick = () => add(-250);
+}
+
+// ------------------------------------------------------------ reminders
+async function bell(d) {
+  const box = $('#bell'), st = await api.reminders().catch(() => 'none'), parts = st === 'on' && await api.bellParts().catch(() => ({ meals: true, water: true }));
+  if (!box.isConnected || st === 'none') return;
+  const say = {
+    off: ['Turn on reminders', 'Weigh-in at 7 am, meals and water through the day, measurements on Sunday, and a note when your plan changes.', '<button class="btn dark" id="bell-on">Turn on</button>'],
+    on: ['Reminders are on', 'Weigh-in at 7 am and measurements on Sunday at 8 am. Anything you have already logged is skipped.', '<button class="link" id="bell-off">Turn off</button>'],
+    home: ['Get reminders on your iPhone', 'Tap Share, then Add to Home Screen. Open the app from that icon and turn on reminders there.', ''],
+    blocked: ['Reminders are blocked', 'Allow notifications for this app in your phone settings, then come back.', ''],
+  }[st];
+  box.className = 'tape-card'; box.hidden = false;
+  box.innerHTML = `<div><h2>${say[0]}</h2><p class="quiet">${say[1]}</p></div>${say[2]}${st === 'on' ? [['meals', 'Meal reminders', 'Breakfast 8:30 am, lunch 12 noon, shake or snack 5 pm, dinner 7:30 pm'], ['water', 'Water reminders', '11 am, 2 pm, 6 pm and 8 pm, only if you are behind']].map(([k, l, s]) => `<label class="check"><input type="checkbox" data-bell="${k}" ${parts[k] ? 'checked' : ''}><span><b>${l}</b><small>${s}</small></span></label>`).join('') : ''}`;
+  for (const c of $$('[data-bell]', box)) c.onchange = async () => { const k = c.dataset.bell, on = c.checked; c.disabled = true; try { await api.bellParts({ [k]: on }); toast(`${k === 'meals' ? 'Meal' : 'Water'} reminders are ${on ? 'on' : 'off'}`); } catch (err) { console.error(err); c.checked = !on; toast("Couldn't change that. Try again.", true); } c.disabled = false; };
+  if ($('#bell-on')) $('#bell-on').onclick = () => busy($('#bell-on'), async () => { await api.remindersOn(d.u); toast(DEMO ? 'Demo only: real reminders start when the app is live' : 'Reminders are on'); bell(d); });
+  if ($('#bell-off')) $('#bell-off').onclick = () => busy($('#bell-off'), async () => { await api.remindersOff(); toast('Reminders are off'); bell(d); });
+}
+
+// ------------------------------------------------------------ plans
+const para = xs => xs.map(x => `<p>${esc(x)}</p>`).join('');
+function planHtml(kind, text) {
+  if (kind === 'meal') {
+    const p = parseMeals(text);
+    return `${p.intro.length ? `<div class="words">${para(p.intro)}</div>` : ''}${p.parts.map(x => `<div class="part"><h3>${esc(x.name)}</h3>${x.items.length ? `<ul>${x.items.map(i => `<li>${esc(i)}</li>`).join('')}</ul>` : ''}</div>`).join('')}`;
+  }
+  const p = parseWorkout(text);
+  return `${p.intro.length ? `<div class="words">${para(p.intro)}</div>` : ''}${p.days.map(x => `<div class="part"><h3>${esc(x.name)}${x.focus ? `<span>${esc(x.focus)}</span>` : ''}</h3>${x.moves.map(m => `<div class="move"><b>${esc(m.name)}</b><strong>${esc(m.sets)}</strong>${m.tip ? `<small>${esc(m.tip)}</small>` : ''}</div>`).join('')}${x.notes.length ? `<div class="words">${para(x.notes)}</div>` : ''}</div>`).join('')}${p.notes.length ? `<div class="part"><h3>Notes from coach</h3><div class="words">${para(p.notes)}</div></div>` : ''}`;
+}
+async function planView(d, live) {
+  const k = S.kind, p = d.plans.find(x => x.kind === k), fresh = d.isNew(k), word = k === 'meal' ? 'meal plan' : 'workout';
+  app.innerHTML = `<header class="hero slim">${topRow(d)}<h1>${S.coach ? 'Plan' : 'My plan'}</h1>
+      <div class="seg dark" role="group" aria-label="Which plan">${[['meal', 'Meals'], ['workout', 'Workout']].map(([v, l]) => `<button data-kind="${v}" aria-pressed="${v === k}" class="${!S.coach && v !== k && d.isNew(v) ? 'dot' : ''}">${l}</button>`).join('')}</div></header>
+    <section class="plan">${p ? `<div class="planhead"><p class="quiet">Updated ${day(p.updated_at.slice(0, 10) === new Date().toISOString().slice(0, 10) ? today() : p.updated_at.slice(0, 10), { day: 'numeric', month: 'long' })}${S.coach ? fresh ? ' · not opened yet' : ' · opened by client' : ''}</p>${!S.coach && fresh ? '<b class="new">New</b>' : ''}</div>${planHtml(k, p.body)}`
+      : `<p class="quiet">${S.coach ? `No ${word} yet. Paste one in and it shows up in their app straight away.` : `Your coach hasn't added your ${word} yet.`}</p>`}</section>
+    ${S.coach ? `<div class="add one"><button class="btn big" id="edit-p">${p ? `Edit ${word}` : `Add ${word}`}</button></div>` : ''}`;
+  wireTop(d);
+  $$('[data-kind]').forEach(b => { b.onclick = () => go('plan', { kind: b.dataset.kind }); });
+  if ($('#edit-p')) $('#edit-p').onclick = () => busy($('#edit-p'), () => planSheet(d, k, p));
+  if (!S.coach && fresh) { // opened: clear the dot, but leave "New" showing for this visit
+    await api.save('plan_seen', { user_id: d.u, kind: k, version: p.updated_at }).catch(console.error);
+    if (live()) $('[data-view=plan]').classList.toggle('dot', d.isNew(k === 'meal' ? 'workout' : 'meal'));
+  }
+}
+async function planSheet(d, k, p) {
+  const [all, people] = await Promise.all([api.list('plans'), api.profiles()]);
+  const others = all.filter(x => x.kind === k && x.user_id !== d.u).map(x => ({ ...x, name: people.find(q => q.id === x.user_id)?.full_name || 'Client' }));
+  const word = k === 'meal' ? 'meal plan' : 'workout', first = (d.profile.full_name || 'Client').split(' ')[0];
+  openSheet(`<h2>${esc(first)}'s ${word}</h2>
+    <label class="tall" for="p-text">${k === 'meal' ? 'Start each meal on a new line, like "Lunch:", with the food under it.' : 'Write it like your PDFs: "Day 1, Legs", then "Goblet squat 3 x 10-12 6 kg".'}</label>
+    ${others.length ? `<select id="p-copy" aria-label="Start from another client's plan"><option value="">Start from another client's plan</option>${others.map((o, i) => `<option value="${i}">${esc(o.name)}</option>`).join('')}</select>` : ''}
+    <textarea id="p-text" rows="11" maxlength="20000" placeholder="Type or paste here">${esc(p?.body)}</textarea>
+    <h3 class="see">How ${esc(first)} will see it</h3><div class="plan" id="p-see"></div>
+    <button class="btn big" id="p-save">Save and update ${esc(first)}</button>${p ? '<button class="link del" id="p-del">Remove this plan</button>' : ''}`);
+  const box = $('#p-text'), see = () => { $('#p-see').innerHTML = box.value.trim() ? planHtml(k, box.value) : '<p class="quiet">Nothing yet.</p>'; $('#p-save').disabled = !box.value.trim(); };
+  see(); box.oninput = see;
+  if ($('#p-copy')) $('#p-copy').onchange = e => { if (e.target.value !== '') { box.value = others[e.target.value].body; see(); } };
+  $('#p-save').onclick = () => busy($('#p-save'), async () => {
+    await api.save('plans', { user_id: d.u, kind: k, body: box.value.trim() });
+    const sent = await api.tellPlan(d.u, k);
+    sheet.close(); toast(sent ? `Saved. ${first} got a notification.` : `Saved. ${first} will see it next time the app is opened.`); render();
+  });
+  if ($('#p-del')) twoTap($('#p-del'), async () => { await api.remove('plans', { user_id: d.u, kind: k }); sheet.close(); toast('Plan removed'); render(); });
+}
+
+async function diary(d, live) {
+  const dates = [...new Set([...d.meals, ...d.weights, ...d.water.filter(x => x.ml)].map(r => r.date))].sort().reverse(), show = dates.slice(0, S.days);
+  const urls = await urlsFor(d.meals.filter(m => show.includes(m.date)));
+  if (!live()) return;
+  const t = today(), wk = [...Array(7)].map((_, i) => addDays(t, i - 6)), tot = x => sum(d.meals.filter(m => m.date === x), 'kcal');
+  const top = Math.max(d.target.kcal || 0, ...wk.map(tot), 1), logged = wk.filter(x => tot(x)), T = totals(d.meals.filter(m => m.date >= wk[0] && m.date <= t)), avg = k => T[k] / (logged.length || 1);
+  app.innerHTML = `<header class="hero slim">${topRow(d)}<h1>Diary</h1>
+      <div class="week">${wk.map(x => `<button data-day="${x}" aria-label="${day(x)}: ${int(tot(x))} calories"><span><i style="height:${tot(x) / top * 100}%"></i></span>${day(x, { weekday: 'narrow' })}</button>`).join('')}</div>
+      <p class="sumline">${logged.length ? `Last 7 days: about <b>${int(avg('kcal'))} kcal</b>, <b>${int(avg('protein_g'))} g protein</b>, <b>${int(avg('carbs_g'))} g carbs</b> and <b>${int(avg('fibre_g'))} g fibre</b> on days you logged.` : 'No meals in the last 7 days.'}</p></header>
+    ${show.map(x => { const ms = d.meals.filter(m => m.date === x), w = d.weights.find(q => q.date === x), ml = d.water.find(q => q.date === x)?.ml; return `
+      <section class="day"><button class="dayhead" data-day="${x}"><h2>${dayName(x)}</h2><span>${ms.length ? `${int(sum(ms, 'kcal'))} kcal · ${macros(totals(ms))}` : 'No meals'}${ml ? ` · ${litres(ml)} water` : ''}${w ? ` · ${f1(w.kg)} kg` : ''}</span></button>
+      ${ms.map(m => mealRow(m, urls)).join('')}</section>`; }).join('') || '<section><p class="quiet">Your meals and weigh-ins will build up here, day by day.</p></section>'}
+    ${dates.length > show.length ? '<div class="more"><button class="btn line" id="more">Show older days</button></div>' : ''}`;
+  wireTop(d); wireMeals(d, urls);
+  $$('[data-day]').forEach(b => { b.onclick = () => go('today', { date: b.dataset.day }); });
+  if ($('#more')) $('#more').onclick = () => { S.days += 14; render(); };
+}
+
+async function bodyView(d, live) {
+  const c = bodyChange(d.measurements), two = d.measurements.length > 1, w0 = d.weights[0], w1 = d.weights[d.weights.length - 1];
+  const best = c.areas.filter(a => a.lost > 0).sort((a, b) => b.lost - a.lost)[0];
+  const title = !d.measurements.length ? 'Your body, in 3D' : !two ? 'Your starting point' : c.total > 0 ? `${f1(c.total)} inches lost` : c.total < 0 ? `${f1(-c.total)} inches gained` : 'Holding steady';
+  app.innerHTML = `<header class="hero slim">${topRow(d)}<h1>${title}</h1>
+      <p>${two ? `Since ${day(c.first.date, { day: 'numeric', month: 'long' })}, added up across five places.${best ? ` Most from the ${best.name.toLowerCase()}.` : ''}` : d.measurements.length ? 'Measure again next week and this body shows what changed.' : 'Add your tape measurements and this page builds your body shape.'}</p></header>
+    <div class="cols"><div>
+    ${d.measurements.length ? `<div class="stage"><div id="body3d"><p class="quiet" id="b-wait">Building your body…</p></div>
+      ${two ? `<div class="seg" role="group" aria-label="Which body to show">${[['start', 'Start'], ['compare', 'Compare'], ['now', 'Now']].map(([m, l]) => `<button data-mode="${m}" aria-pressed="${S.mode === m}">${l}</button>`).join('')}</div>
+      <p class="quiet">Drag to turn. The red outline is where you started.</p>` : '<p class="quiet">Drag to turn.</p>'}</div>` : ''}
+    <div class="add one"><button class="btn big" id="tape">${d.measurements.length ? 'Add this week' : 'Add measurements'}</button></div>
+    </div><div>
+    ${d.measurements.length ? `<section><h2>Inches by area</h2><table><thead><tr><th>Area</th><th>Start</th><th>Now</th><th>Change</th></tr></thead><tbody>${c.areas.map(a => `<tr><td>${a.name}</td><td>${f1(a.start)}</td><td>${f1(a.now)}</td><td class="${a.lost > 0 ? 'good' : ''}">${change(a.lost)}</td></tr>`).join('')}</tbody></table>
+      <details><summary>All weeks</summary>${[...d.measurements].reverse().map(m => `<button class="wk" data-week="${m.week}"><b>Week ${m.week}</b><span>${AREAS.map(([k, n]) => `${n} ${f1(m[k])}`).join(', ')}</span></button>`).join('')}</details></section>` : ''}
+    <section><h2>Weight</h2>${w0 ? `<div class="kgline"><b>${f1(w1.kg)} kg</b><span>${d.weights.length > 1 ? `${change(num(w0.kg) - num(w1.kg)).replace(/^([\d.]+)/, '$1 kg')} since the start` : 'First weigh-in'}${d.profile.goal_weight ? ` · goal ${f1(d.profile.goal_weight)} kg` : ''}</span></div><svg id="chart" role="img" aria-label="Weight over time"></svg><p class="quiet">Dots are weigh-ins. The line is the 7-day average, which is the one to watch.</p>` : '<p class="quiet">No weigh-ins yet. Add one on the Today page.</p>'}</section>
+    </div></div>`;
+  wireTop(d);
+  const wk = d.profile.start_date ? weekNo(d.profile.start_date, today()) : 1;
+  $('#tape').onclick = () => tapeSheet(d, wk, today());
+  $$('[data-week]').forEach(b => { b.onclick = () => { const m = d.measurements.find(x => x.week === +b.dataset.week); tapeSheet(d, m.week, m.date); }; });
+  if ($('#chart')) chart($('#chart'), d.weights);
+  if (!d.measurements.length) return;
+  try {
+    const now = Object.fromEntries(c.areas.map(a => [a.area, a.now])), start = Object.fromEntries(c.areas.map(a => [a.area, a.start]));
+    const b = await mountBody($('#body3d'), { start, now, labels: c.areas.filter(a => a.now !== null).map(a => ({ area: a.area, html: `${a.name}<b>${a.lost === null ? `${f1(a.now)} in` : Math.abs(a.lost) < 0.05 ? 'Same' : `${a.lost > 0 ? '−' : '+'}${f1(Math.abs(a.lost))} in`}</b>` })) });
+    if (!live()) return b.dispose();
+    body = b; $('#b-wait')?.remove(); b.setMode(two ? S.mode : 'now');
+    $$('[data-mode]').forEach(x => { x.onclick = () => { S.mode = x.dataset.mode; b.setMode(S.mode); $$('[data-mode]').forEach(y => y.setAttribute('aria-pressed', y === x)); }; });
+  } catch (e) { console.error(e); if (live()) $('#b-wait').textContent = "The 3D body can't show on this phone. Your numbers are below."; }
+}
+
+function chart(svg, weights) {
+  const draw = () => {
+    const W = svg.clientWidth, H = 190; if (!W) return;
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    const kgs = weights.map(w => num(w.kg)), lo = Math.floor(Math.min(...kgs) - 0.5), hi = Math.ceil(Math.max(...kgs) + 0.5), a = weights[0].date, span = Math.max(1, diffDays(a, weights[weights.length - 1].date));
+    const x = s => 34 + diffDays(a, s) / span * (W - 46), y = k => 10 + (hi - k) / (hi - lo) * (H - 40);
+    svg.innerHTML = [lo, (lo + hi) / 2, hi].map(k => `<line x1="34" x2="${W}" y1="${y(k)}" y2="${y(k)}" stroke="#e6e6e6"/><text x="0" y="${y(k) + 4}">${k}</text>`).join('')
+      + weights.map(w => `<circle cx="${x(w.date)}" cy="${y(num(w.kg))}" r="2.500" fill="#b9b9b9"/>`).join('')
+      + `<polyline fill="none" stroke="#e30613" stroke-width="3" stroke-linejoin="round" points="${weights.map(w => `${x(w.date)},${y(avg7(weights, w.date))}`).join(' ')}"/>`
+      + `<text x="34" y="${H - 6}">${day(a, { day: 'numeric', month: 'short' })}</text><text x="${W - 2}" y="${H - 6}" text-anchor="end">${day(weights[weights.length - 1].date, { day: 'numeric', month: 'short' })}</text>`;
+  };
+  const ro = new ResizeObserver(draw); ro.observe(svg);
+}
+
+// ------------------------------------------------------------ meals
+const clock = () => new Date().toTimeString().slice(0, 5);
+const slotNow = () => { const h = new Date().getHours(); return h < 11 ? 'Breakfast' : h < 15 ? 'Lunch' : h < 18 ? 'Snack' : 'Dinner'; };
+const blank = () => ({ id: newId(), date: S.date, time: clock(), slot: slotNow(), name: '', items: [], photo: null, isNew: true });
+const pick = m => ({ id: m.id, date: m.date, time: m.time, slot: m.slot, name: m.name, items: m.items, photo: m.photo, kcal: m.kcal, protein_g: m.protein_g, carbs_g: m.carbs_g, fibre_g: m.fibre_g || 0, fat_g: m.fat_g });
+
+async function snap(d, file) {
+  const m = blank(); let url;
+  try {
+    const big = await shrink(file, 1024, 0.8); url = URL.createObjectURL(big);
+    openSheet(`<div class="shot"><img src="${url}" alt="Your meal"></div><p class="reading" role="status">Working out your meal…</p>`);
+    const wait = $('.reading'); let got;
+    try { got = await api.readMeal({ blob: big }); } catch (e) { toast(e.message, true); }
+    if (!wait.isConnected || !sheet.open) return; // closed while waiting
+    m.items = got ? cleanItems(got) : []; m.name = String(got?.meal_name || '').slice(0, 60);
+    if (/shake/i.test(m.name)) m.slot = 'Shake';
+    const note = got && (!got.is_food || !m.items.length) ? "I can't see food in this photo. Add it below, or close this and take another." : got?.sample ? 'Sample numbers: this offline demo does not read your photo.' : '';
+    mealSheet(d, m, { url, file, note });
+  } catch (e) { sheet.close(); toast(e.message, true); }
+}
+
+function mealSheet(d, m, { url, file, note } = {}) {
+  const items = (m.items || []).map(i => ({ ...i }));
+  openSheet(`${url ? `<div class="shot"><img src="${esc(url)}" alt="Your meal"></div>` : `<h2>${m.isNew ? 'What did you have?' : 'Edit meal'}</h2>`}
+    ${note ? `<p class="note">${esc(note)}</p>` : ''}
+    <div class="tot" id="tot"></div><div id="items"></div>
+    <form id="more-f"><label for="more-t">${items.length ? 'Anything missing?' : 'Type the food and how much'}</label><div><input id="more-t" maxlength="200" required placeholder="${items.length ? 'e.g. teh tarik, less sugar' : 'e.g. 2 eggs and 1 slice of toast'}"><button class="btn dark">Add</button></div></form>
+    <details id="own"><summary>I know the numbers</summary><form id="own-f"><input id="o-name" maxlength="80" required placeholder="Food" aria-label="Food"><input id="o-kcal" type="number" inputmode="numeric" min="0" max="3000" required placeholder="kcal" aria-label="Calories"><input id="o-prot" type="number" inputmode="numeric" min="0" max="300" required placeholder="protein g" aria-label="Protein in grams"><input id="o-carb" type="number" inputmode="numeric" min="0" max="500" placeholder="carbs g" aria-label="Carbs in grams"><input id="o-fib" type="number" inputmode="numeric" min="0" max="150" placeholder="fibre g" aria-label="Fibre in grams"><button class="btn line">Add</button></form></details>
+    <div class="pair"><label for="m-name">Name<input id="m-name" maxlength="60" value="${esc(m.name)}" placeholder="Lunch"></label><label for="m-time">Time<input id="m-time" type="time" value="${esc(m.time)}"></label></div>
+    <div class="slots" role="group" aria-label="Meal type">${SLOTS.map(s => `<button data-slot="${s}" aria-pressed="${s === m.slot}">${s}</button>`).join('')}</div>
+    <p class="quiet">Numbers from a photo are estimates. Change the portion if it looks off.</p>
+    <button class="btn big" id="save-m">${m.isNew ? 'Save meal' : 'Save changes'}</button>${m.isNew ? '' : '<button class="link del" id="del-m">Delete this meal</button>'}`);
+  const draw = () => {
+    const t = mealTotals(items);
+    $('#tot').innerHTML = `<div><b>${int(t.kcal)}</b>kcal</div><div><b>${int(t.protein_g)} g</b>protein</div><div><b>${int(t.carbs_g)} g</b>carbs</div><div><b>${int(t.fibre_g)} g</b>fibre</div><div><b>${int(t.fat_g)} g</b>fat</div>`;
+    $('#items').innerHTML = items.map((i, n) => `<div class="item"><div><b>${esc(i.name)}</b><small>${esc(i.portion)}</small><small>${macros({ protein_g: i.protein * i.qty, carbs_g: i.carbs * i.qty, fibre_g: (i.fibre || 0) * i.qty })}</small></div><div class="nums"><b>${int(i.kcal * i.qty)}</b><small>kcal</small></div>
+      <div class="step"><button data-q="${n}" data-by="-0.5" aria-label="Less ${esc(i.name)}" ${i.qty <= 0.5 ? 'disabled' : ''}>−</button><span>${i.qty === 1 ? 'As shown' : `${i.qty}×`}</span><button data-q="${n}" data-by="0.5" aria-label="More ${esc(i.name)}">+</button></div><button class="link del" data-rm="${n}">Remove</button></div>`).join('');
+    $('#save-m').disabled = !items.length;
+    $$('[data-q]').forEach(b => { b.onclick = () => { const i = items[b.dataset.q]; i.qty = Math.min(5, Math.max(0.5, i.qty + Number(b.dataset.by))); draw(); }; });
+    $$('[data-rm]').forEach(b => { b.onclick = () => { items.splice(b.dataset.rm, 1); draw(); }; });
+  };
+  draw();
+  $('#more-f').onsubmit = e => { e.preventDefault(); const box = $('#more-t'), btn = $('#more-f button'); btn.textContent = 'Working…'; busy(btn, async () => {
+    try {
+      const got = await api.readMeal({ text: box.value.trim() }), add = cleanItems(got);
+      if (!box.isConnected) return;
+      if (!add.length) throw new Error("I don't recognise that food. Describe it another way, or type the numbers yourself.");
+      items.push(...add); if (!$('#m-name').value) $('#m-name').value = String(got.meal_name || add[0].name).slice(0, 60);
+      box.value = ''; draw(); if (got.sample) toast('Sample numbers in this offline demo');
+    } catch (err) { if ($('#own')) $('#own').open = true; throw err; } finally { btn.textContent = 'Add'; }
+  }); };
+  $('#own-f').onsubmit = e => { e.preventDefault(); const name = $('#o-name').value.trim();
+    items.push({ name, portion: '', qty: 1, kcal: num($('#o-kcal').value), protein: num($('#o-prot').value), carbs: num($('#o-carb').value) || 0, fibre: num($('#o-fib').value) || 0, fat: 0 });
+    if (!$('#m-name').value) $('#m-name').value = name.slice(0, 60); e.target.reset(); draw(); };
+  $$('[data-slot]').forEach(b => { b.onclick = () => { m.slot = b.dataset.slot; $$('[data-slot]').forEach(x => x.setAttribute('aria-pressed', x === b)); }; });
+  $('#save-m').onclick = () => busy($('#save-m'), async () => {
+    const name = $('#m-name').value.trim() || m.slot, time = $('#m-time').value || m.time;
+    const photo = file ? await api.savePhoto(d.u, await shrink(file, 720, 0.72)) : m.photo;
+    try { await api.save('meals', { ...pick(m), user_id: d.u, name, time, photo, items, ...mealTotals(items) }); }
+    catch (e) { if (file) api.dropPhoto(photo); throw e; }
+    sheet.close(); toast(m.isNew ? 'Meal saved' : 'Changes saved'); render();
+  });
+  if ($('#del-m')) twoTap($('#del-m'), async () => { await api.remove('meals', { id: m.id }); if (m.photo) await api.dropPhoto(m.photo); sheet.close(); toast('Meal deleted'); render(); });
+}
+
+// ------------------------------------------------------------ measurements
+const HOW = { chest: 'Around the fullest part', waist: 'Narrowest part, above the belly button', hip: 'Around the widest part', arm: 'Halfway from shoulder to elbow', thigh: 'Halfway from hip to knee' };
+function tapeSheet(d, week, date) {
+  const cur = d.measurements.find(m => m.week === week), last = d.measurements.filter(m => m.week < week).pop();
+  openSheet(`<h2>Week ${week} measurements</h2><p class="quiet">In inches. Keep the tape flat and snug, and use the same side each week.</p>
+    <form id="tape-f">${AREAS.map(([k, n]) => `<label for="t-${k}"><span><b>${n}</b><small>${HOW[k]}${last && num(last[k]) ? ` · last ${f1(last[k])}` : ''}</small></span><input id="t-${k}" type="number" inputmode="decimal" step="0.1" min="4" max="100" value="${cur && num(cur[k]) !== null ? f1(cur[k]) : ''}" placeholder="in"></label>`).join('')}
+    <button class="btn big">Save measurements</button></form>${cur ? '<button class="link del" id="del-t">Delete this week</button>' : ''}`);
+  $('#tape-f').onsubmit = e => { e.preventDefault(); busy($('#tape-f button'), async () => {
+    const row = { user_id: d.u, week, date: cur?.date || date };
+    for (const [k] of AREAS) row[k] = num($(`#t-${k}`).value);
+    if (AREAS.every(([k]) => row[k] === null)) throw new Error('Fill in at least one measurement.');
+    // A jump this big in a week is nearly always a typo or centimetres
+    const odd = last && AREAS.find(([k]) => row[k] && num(last[k]) && Math.abs(row[k] - last[k]) > Math.max(3, last[k] * 0.15));
+    if (odd && !e.target.dataset.sure) { e.target.dataset.sure = 1; throw new Error(`${odd[1]} is very different from last time (${f1(last[odd[0]])}). Check it's in inches, then save again.`); }
+    await api.save('measurements', row); sheet.close(); toast('Measurements saved'); go('body');
+  }); };
+  if ($('#del-t')) twoTap($('#del-t'), async () => { await api.remove('measurements', { user_id: d.u, week }); sheet.close(); toast('Week deleted'); render(); });
+}
+
+// ------------------------------------------------------------ coach
+async function clients(live) {
+  const t = today(), [people, weights, tapes, meals, water] = await Promise.all([api.profiles(), api.list('weights'), api.list('measurements'), api.list('meals', { since: addDays(t, -1) }), api.list('water', { since: t })]);
+  if (!live()) return;
+  const rows = people.filter(p => p.id !== S.user.id).map(p => {
+    const w = by(weights.filter(x => x.user_id === p.id), 'date'), m = meals.filter(x => x.user_id === p.id && x.date === t), c = bodyChange(tapes.filter(x => x.user_id === p.id));
+    return { p, m, ml: water.find(x => x.user_id === p.id && x.date === t)?.ml, inches: c.total, kg: w.length > 1 ? num(w[0].kg) - num(w[w.length - 1].kg) : null, weighed: w.some(x => x.date === t) };
+  }).sort((a, b) => a.m.length - b.m.length || (a.p.full_name || '').localeCompare(b.p.full_name || ''));
+  const quiet = rows.filter(r => r.p.start_date && !r.m.length).length;
+  app.innerHTML = `<header class="hero"><div class="who"><b>Coach</b><button class="link" id="out">Sign out</button></div><h1>${rows.length} client${rows.length === 1 ? '' : 's'}</h1><p>${quiet ? `${quiet} ${quiet === 1 ? 'has' : 'have'} no meals logged today, shown first.` : 'Everyone has logged a meal today.'}</p></header>
+    <section class="list">${rows.map(r => `<button data-client="${esc(r.p.id)}"><span class="what"><b>${esc(r.p.full_name || r.p.email)}</b><small>${!r.p.start_date ? 'Signed up, not set up yet' : `${r.m.length ? `${r.m.length} meals, ${int(sum(r.m, 'kcal'))} kcal · ${macros(totals(r.m))}` : 'No meals today'} · ${r.ml ? `${litres(r.ml)} water` : 'no water'} · ${r.weighed ? 'weighed in' : 'no weigh-in'}`}</small></span>
+      <span class="nums"><b>${r.kg === null ? '–' : `${r.kg >= 0 ? '−' : '+'}${f1(Math.abs(r.kg))} kg`}</b><small>${r.inches === null ? '' : `${r.inches >= 0 ? '−' : '+'}${f1(Math.abs(r.inches))} in`}</small></span></button>`).join('') || '<p class="quiet">No clients yet. Send them this page\'s link to sign up.</p>'}</section>`;
+  wireTop({});
+  $$('[data-client]').forEach(b => { b.onclick = () => go('today', { client: b.dataset.client, date: today() }); });
+}
+
+function settings(d) {
+  const p = d.profile, t = d.target;
+  openSheet(`<h2>${esc(p.full_name || p.email)}</h2><form id="set-f">
+    <label for="s-kcal"><span><b>Calories a day</b></span><input id="s-kcal" type="number" inputmode="numeric" min="800" max="5000" value="${t.kcal ?? ''}"></label>
+    <label for="s-prot"><span><b>Protein a day (g)</b></span><input id="s-prot" type="number" inputmode="numeric" min="20" max="400" value="${t.protein_g ?? ''}"></label>
+    <label for="s-carb"><span><b>Carbs a day (g)</b></span><input id="s-carb" type="number" inputmode="numeric" min="0" max="600" value="${t.carbs_g ?? ''}"></label>
+    <label for="s-fib"><span><b>Fibre a day (g)</b></span><input id="s-fib" type="number" inputmode="numeric" min="0" max="100" value="${t.fibre_g ?? ''}"></label>
+    <label for="s-water"><span><b>Water a day (litres)</b></span><input id="s-water" type="number" inputmode="decimal" step="0.1" min="0.5" max="8" value="${(t.water_ml || WATER_GOAL) / 1000}"></label>
+    <label for="s-goal"><span><b>Goal weight (kg)</b></span><input id="s-goal" type="number" inputmode="decimal" step="0.1" min="20" max="400" value="${p.goal_weight ?? ''}"></label>
+    <label for="s-start"><span><b>Start date</b><small>Week numbers count from here</small></span><input id="s-start" type="date" value="${esc(p.start_date || today())}"></label>
+    <label for="s-ai"><span><b>Meal photo reader</b><small>Each photo costs you a little. Turn on for paying clients.</small></span><input id="s-ai" type="checkbox" ${t.photo_reader ? 'checked' : ''}></label>
+    <button class="btn big">Save</button></form>`);
+  $('#set-f').onsubmit = e => { e.preventDefault(); busy($('#set-f button'), async () => {
+    await api.saveProfile({ id: d.u, goal_weight: num($('#s-goal').value), start_date: $('#s-start').value || null });
+    await api.save('targets', { user_id: d.u, kcal: num($('#s-kcal').value), protein_g: num($('#s-prot').value), carbs_g: num($('#s-carb').value), fibre_g: num($('#s-fib').value), water_ml: num($('#s-water').value) ? Math.round(num($('#s-water').value) * 1000) : null, photo_reader: $('#s-ai').checked });
+    sheet.close(); toast('Saved'); render();
+  }); };
+}
+
+// ------------------------------------------------------------ sign in
+function login() {
+  const cover = '<header class="hero cover"><h1>Snap it. Log it. See it shrink.</h1><p>Meals, weight and inches in one place, shared with your coach.</p></header>';
   if (DEMO) {
-    app().innerHTML = `
-      <div class="login card">
-        <h1>Sign in</h1>
-        <p class="sub">Demo mode: pick who to sign in as. In the live version each client signs in with their email.</p>
-        <div class="demo-users">
-          ${api.demoUsers.map(u => `<button class="btn ${u.coach ? '' : 'secondary'} block" data-id="${u.id}">${esc(u.name)}</button>`).join('')}
-        </div>
-        <p class="small muted" style="margin-top:16px"><button class="btn ghost" id="reset">Reset demo data</button></p>
-      </div>`;
-    $$('[data-id]').forEach(b => { b.onclick = () => guard(b, () => api.signIn(b.dataset.id)); });
-    $('#reset').onclick = () => { api.reset(); toast('Demo data reset'); };
+    app.innerHTML = `${cover}<section class="login"><h2>Try the demo as</h2>${api.users.map(u => `<button class="btn big ${u.id === 'coach' ? 'line' : ''}" data-u="${u.id}">${u.name}</button>`).join('')}<p class="quiet">Sample people and numbers. What you add stays in this browser.</p><button class="link" id="reset">Reset the demo</button></section>`;
+    $$('[data-u]').forEach(b => { b.onclick = () => api.enter(b.dataset.u); });
+    $('#reset').onclick = () => { api.reset(); toast('Demo reset'); };
     return;
   }
-  // Step 1: email → we send a code. Step 2: type the code here.
-  // Works inside a home-screen icon too (no link to open in another browser).
-  let saved = '';
-  try { saved = localStorage.getItem('pt-login-email') || ''; } catch {}
-  app().innerHTML = `
-    <div class="login card">
-      <h1>Sign in</h1>
-      <form id="login-form">
-        <p class="sub">Enter your email and we'll send you a sign-in code. No password needed.</p>
-        <label>Email<input type="email" id="email" required autocomplete="email" inputmode="email" placeholder="you@email.com" value="${esc(saved)}"></label>
-        <p><button class="btn block" type="submit">Send me a code</button></p>
-      </form>
-      <form id="code-form" hidden>
-        <p class="sub">We emailed a code to <strong id="sent-to"></strong>. Check your spam folder if you don't see it.</p>
-        <label>Code from the email
-          <input type="text" id="code" required inputmode="numeric" autocomplete="one-time-code" maxlength="14" placeholder="123456" class="code-input">
-        </label>
-        <p><button class="btn block" type="submit">Sign in</button></p>
-        <p class="small center"><button type="button" class="btn ghost" id="resend">Send a new code</button> · <button type="button" class="btn ghost" id="change-email">Use a different email</button></p>
-      </form>
-    </div>`;
+  let saved = ''; try { saved = localStorage.getItem('pt-login-email') || ''; } catch { /* private mode */ }
+  app.innerHTML = `${cover}<section class="login"><form id="mail-f"><label for="email">Your email</label><input id="email" type="email" required autocomplete="email" value="${esc(saved)}"><button class="btn big">Send me a code</button><p class="quiet">You only do this once on each phone.</p></form>
+    <form id="code-f" hidden><label for="code">Code we sent to <b id="sent"></b></label><input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="14" required><button class="btn big">Sign in</button><button type="button" class="link" id="redo">Send a new code or change email</button></form></section>`;
   const email = () => $('#email').value.trim().toLowerCase();
-  const showCode = () => {
-    $('#login-form').hidden = true; $('#code-form').hidden = false;
-    $('#sent-to').textContent = email(); $('#code').value = ''; $('#code').focus();
-  };
-  $('#login-form').onsubmit = e => {
-    e.preventDefault();
-    guard($('#login-form button'), async () => {
-      await api.signIn(email());
-      try { localStorage.setItem('pt-login-email', email()); } catch {}
-      showCode();
-    });
-  };
-  $('#code-form').onsubmit = e => {
-    e.preventDefault();
-    const code = $('#code').value.replace(/\D/g, '');
-    if (code.length < 6) { toast('Enter the code from the email (6 or more numbers)', true); return; }
-    guard($('#code-form button[type=submit]'), async () => {
-      try { await api.verifyCode(email(), code); }
-      catch (err) { throw new Error(/expired|invalid/i.test(err.message || '') ? 'That code is wrong or has expired. Check the latest email, or send a new code.' : err.message); }
-    });
-  };
-  $('#resend').onclick = () => guard($('#resend'), async () => {
-    await api.signIn(email());
-    toast('New code sent');
-  });
-  $('#change-email').onclick = () => { $('#code-form').hidden = true; $('#login-form').hidden = false; $('#email').focus(); };
+  $('#mail-f').onsubmit = e => { e.preventDefault(); busy($('#mail-f button'), async () => {
+    await api.sendCode(email()); try { localStorage.setItem('pt-login-email', email()); } catch { /* private mode */ }
+    $('#mail-f').hidden = true; $('#code-f').hidden = false; $('#sent').textContent = email(); $('#code').focus();
+  }); };
+  $('#redo').onclick = () => { $('#code-f').hidden = true; $('#mail-f').hidden = false; };
+  $('#code-f').onsubmit = e => { e.preventDefault(); busy($('#code-f button'), async () => {
+    try { await api.verify(email(), $('#code').value.replace(/\D/g, '')); }
+    catch (err) { throw new Error(/expired|invalid/i.test(err.message) ? 'That code is wrong or too old. Use the newest email, or send a new code.' : err.message); }
+  }); };
+}
+function setup() {
+  app.innerHTML = `<header class="hero cover"><h1>Welcome</h1><p>Two quick things and you're in.</p></header><section class="login"><form id="start-f"><label for="n">Your name</label><input id="n" required maxlength="80" autocomplete="name" value="${esc(S.profile?.full_name)}"><label for="sd">Day you started with your coach</label><input id="sd" type="date" required max="${today()}" value="${today()}"><button class="btn big">Start</button></form></section>`;
+  $('#start-f').onsubmit = e => { e.preventDefault(); busy($('#start-f button'), async () => {
+    await api.saveProfile({ id: S.user.id, email: S.user.email, full_name: $('#n').value.trim(), start_date: $('#sd').value });
+    S.profile = await api.profile(S.user.id); render();
+  }); };
 }
 
-function profileForm(p, { submitLabel }) {
-  return `
-    <form id="profile-form">
-      <div class="row">
-        <label>Full name<input type="text" id="pf-name" required value="${esc(p?.full_name || '')}"></label>
-      </div>
-      <div class="row" style="margin-top:10px">
-        <label>Start date (Day 1)<input type="date" id="pf-start" required value="${esc(p?.start_date || today())}"></label>
-        <label>Goal weight (kg, optional)<input type="number" id="pf-goal" step="0.1" min="20" max="400" value="${esc(p?.goal_weight ?? '')}"></label>
-      </div>
-      <p><button class="btn" type="submit">${submitLabel}</button></p>
-    </form>`;
+// Tapping a notification opens the right page
+function open(view) { if (view === 'workout') Object.assign(S, { view: 'plan', kind: 'workout' }); else if (view === 'plan') Object.assign(S, { view, kind: 'meal' }); else if (view === 'today') Object.assign(S, { view, date: today() }); }
+if (!DEMO && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').catch(console.error);
+  navigator.serviceWorker.addEventListener('message', e => { if (S.user && !S.coach) { open(e.data?.view); sheet.close(); render(); } });
 }
-function readProfileForm(id, email) {
-  const goal = $('#pf-goal').value;
-  return { id, email, full_name: $('#pf-name').value.trim(), start_date: $('#pf-start').value, goal_weight: goal ? Number(goal) : null };
+async function enter(user) {
+  Object.assign(S, { user, coach: false, profile: null, client: null, view: 'today', date: today(), days: 10, kind: 'meal' });
+  if (user && !S.coach) open(location.hash.slice(1));
+  if (user) { S.coach = await api.isCoach(); S.profile = await api.profile(user.id); }
 }
-
-function renderSetup() {
-  app().innerHTML = `
-    <h1>Welcome!</h1>
-    <p class="sub">Quick setup before your first log. Ask your coach if you're not sure of your start date.</p>
-    <div class="card">${profileForm(S.profile, { submitLabel: 'Start tracking' })}</div>`;
-  $('#profile-form').onsubmit = e => {
-    e.preventDefault();
-    guard($('#profile-form button'), async () => {
-      await api.saveProfile(readProfileForm(S.user.id, S.user.email));
-      S.profile = await api.getProfile(S.user.id);
-      location.hash = '#/log';
-      render();
-    });
-  };
-}
-
-// This week's average vs last week's (weeks counted from the client's start date)
-function weekCompare(weights, start, t) {
-  const wk = Math.max(1, weekNo(start, t));
-  const rows = weeklyAverages(weights, start);
-  const cur = rows.find(r => r.week === wk), prev = rows.find(r => r.week === wk - 1);
-  return { wk, cur, prev, delta: cur && prev ? cur.avg - prev.avg : null };
-}
-
-function weekCard(wc) {
-  const { cur, prev, delta } = wc;
-  const trend = delta === null ? '' : Math.abs(delta) < 0.05 ? 'Same as last week'
-    : delta < 0 ? `Down ${fmt(-delta)} kg from last week` : `Up ${fmt(delta)} kg from last week`;
-  return `
-    <div class="card week-card">
-      <div class="card-head"><h2>This week · Week ${wc.wk}</h2><a class="small" href="#/progress">See full trend →</a></div>
-      ${cur ? `
-        <div class="week-row">
-          <div><div class="k">Average this week</div><div class="big">${fmt(cur.avg)} <small>kg</small></div></div>
-          ${prev ? `<div><div class="k">Last week</div><div class="big muted">${fmt(prev.avg)} <small>kg</small></div></div>` : ''}
-        </div>
-        ${trend ? `<p class="trend ${cls(delta)}">${trend}</p>` : ''}
-        <p class="small muted">${cur.n} of 7 days logged this week${cur.n < 7 ? '. Weigh in every day for the most accurate average.' : '. Great consistency!'}</p>`
-      : '<p class="empty">Log your weight to see this week\'s average.</p>'}
-    </div>`;
-}
-
-async function renderLog(live) {
-  const uid = S.user.id, p = S.profile, t = today();
-  const [weights, meas] = await Promise.all([api.list('weights', uid), api.list('measurements', uid)]);
-  if (!live()) return;
-  const wk = Math.max(1, weekNo(p.start_date, t));
-  const [wFrom, wTo] = weekRange(p.start_date, wk);
-  const thisWeek = meas.find(m => m.week === wk);
-  const todayW = weights.find(w => w.date === t);
-  const started = t >= p.start_date;
-
-  app().innerHTML = `
-    <h1>Hi ${esc((p.full_name || '').split(' ')[0])}</h1>
-    <p class="sub">${started ? `Day ${dayNo(p.start_date, t)} · Week ${wk}` : `You start on ${niceY(p.start_date)}`}</p>
-
-    <div class="card">
-      <div class="card-head"><h2>Today's weight</h2>${todayW ? `<span class="badge good">Logged: ${fmt(todayW.kg)} kg</span>` : '<span class="badge warn">Not logged yet</span>'}</div>
-      <form id="w-form">
-        <div class="weigh">
-          <input type="number" id="w-kg" step="0.1" min="20" max="400" inputmode="decimal" required placeholder="0.0" aria-label="Weight in kg" value="${todayW ? fmt(todayW.kg) : ''}">
-          <span class="unit">kg</span>
-          <button class="btn" type="submit">${todayW ? 'Update' : 'Save'}</button>
-        </div>
-        <details class="other-day"><summary>Log a different day</summary>
-          <label>Date<input type="date" id="w-date" value="${t}" max="${t}" required></label>
-        </details>
-      </form>
-    </div>
-
-    ${started ? weekCard(weekCompare(weights, p.start_date, t)) : ''}
-
-    <div class="card">
-      <div class="card-head"><h2>Weekly measurements · Week ${wk}</h2>${thisWeek ? '<span class="badge good">Done this week</span>' : '<span class="badge warn">Due this week</span>'}</div>
-      <p class="small muted" style="margin-top:-4px">${nice(wFrom)} – ${nice(wTo)} · in ${UNIT}. Measure once a week, same time of day.</p>
-      <form id="m-form">
-        <div class="row">
-          ${MEAS.map(([k, l]) => `<label>${l}<input type="number" step="0.1" min="1" max="120" inputmode="decimal" id="m-${k}" value="${thisWeek?.[k] != null ? fmt(thisWeek[k]) : ''}"></label>`).join('')}
-        </div>
-        <p><button class="btn" type="submit">${thisWeek ? 'Update' : 'Save'} measurements</button></p>
-      </form>
-    </div>
-
-    <p class="small muted center">Tip: add this page to your phone's home screen so it's one tap every morning.<br>iPhone: Share → Add to Home Screen · Android: ⋮ → Add to Home screen</p>`;
-
-  const byDate = Object.fromEntries(weights.map(w => [w.date, w]));
-  $('#w-date').onchange = e => { const w = byDate[e.target.value]; $('#w-kg').value = w ? fmt(w.kg) : ''; };
-  $('#w-form').onsubmit = e => {
-    e.preventDefault();
-    guard($('#w-form button'), async () => {
-      const date = $('#w-date').value || t;
-      if (date > t) throw new Error("You can't log a future date");
-      await api.upsert('weights', { user_id: uid, date, kg: Number($('#w-kg').value) });
-      toast(`Saved ${fmt(Number($('#w-kg').value))} kg for ${date === t ? 'today' : nice(date)}`);
-      render();
-    });
-  };
-  $('#m-form').onsubmit = e => {
-    e.preventDefault();
-    const row = { user_id: uid, week: wk, date: t };
-    for (const [k] of MEAS) row[k] = num($(`#m-${k}`).value);
-    if (MEAS.every(([k]) => row[k] === null)) { toast('Enter at least one measurement', true); return; }
-    guard($('#m-form button'), async () => {
-      await api.upsert('measurements', row);
-      toast('Measurements saved');
-      render();
-    });
-  };
-}
-
-function drawChart(canvas, weights) {
-  if (!window.Chart || weights.length < 1) { canvas.parentElement.innerHTML = '<p class="empty">Chart will appear once there are weigh-ins.</p>'; return; }
-  const w = sortBy(weights, 'date');
-  const byDate = Object.fromEntries(w.map(x => [x.date, num(x.kg)]));
-  const labels = [];
-  for (let d = w[0].date; d <= w[w.length - 1].date; d = addDays(d, 1)) labels.push(d);
-  const daily = labels.map(d => byDate[d] ?? null);
-  const avg = labels.map(d => { const a = avg7(w, d); return a === null ? null : Math.round(a * 100) / 100; });
-  chart = new Chart(canvas, {
-    type: 'line',
-    data: {
-      labels: labels.map(nice),
-      datasets: [
-        { label: 'Daily weight', data: daily, borderColor: 'rgba(37,99,235,.35)', backgroundColor: 'rgba(37,99,235,.55)', pointRadius: 2.5, borderWidth: 1, spanGaps: true },
-        { label: '7-day average', data: avg, borderColor: '#2563eb', borderWidth: 2.5, pointRadius: 0, tension: 0.3, spanGaps: true },
-      ],
-    },
-    options: {
-      responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
-      plugins: { legend: { position: 'bottom', labels: { boxWidth: 12 } }, tooltip: { callbacks: { label: c => `${c.dataset.label}: ${c.parsed.y === null ? '–' : c.parsed.y.toFixed(1)} kg` } } },
-      scales: { x: { ticks: { maxTicksLimit: 8 }, grid: { display: false } }, y: { ticks: { callback: v => v + ' kg' } } },
-    },
-  });
-}
-
-function photosSection(photos, start, t, coachMode) {
-  const byDue = photos.reduce((m, p) => ((m[p.due_date] ||= []).push(p), m), {});
-  const sched = start ? photoSchedule(start, t) : [];
-  const labelOf = Object.fromEntries(sched.map(s => [s.due, s.label]));
-  const next = sched.find(s => s.due > t);
-  const dues = [...new Set([
-    ...(coachMode ? sched.filter(s => s.due <= t).map(s => s.due) : []),
-    ...Object.keys(byDue),
-  ])].sort().reverse();
-  const withPhotos = Object.keys(byDue).sort();
-  const thumb = (p, del = coachMode) => `
-    <div class="thumb" data-view="${esc(p.url)}">
-      <img src="${esc(p.url)}" alt="Progress photo" loading="lazy">
-      ${del ? `<button class="thumb-del" data-pdel="${p.id}" title="Delete photo" aria-label="Delete photo">×</button>` : ''}
-    </div>`;
-  const thumbs = list => `<div class="thumbs">${list.map(p => thumb(p)).join('')}</div>`;
-  const title = d => labelOf[d] || 'Photos';
-
-  let compare = '';
-  if (withPhotos.length >= 2) {
-    // Side by side, photo by photo (1st start photo next to 1st latest photo, etc.)
-    const a = withPhotos[0], z = withPhotos[withPhotos.length - 1];
-    const n = Math.max(byDue[a].length, byDue[z].length);
-    let pairs = '';
-    for (let i = 0; i < n; i++) {
-      pairs += (byDue[a][i] ? thumb(byDue[a][i], false) : '<div></div>') + (byDue[z][i] ? thumb(byDue[z][i], false) : '<div></div>');
-    }
-    compare = `
-      <div class="compare">
-        <div class="compare-h">Start · ${esc(title(a))}<span>${niceY(a)}</span></div>
-        <div class="compare-h">Latest · ${esc(title(z))}<span>${niceY(z)}</span></div>
-        ${pairs}
-      </div>`;
-  }
-
-  const body = dues.length ? dues.map(d => `
-    <div class="photo-day">
-      <div class="card-head">
-        <div class="what"><strong>${esc(title(d))}</strong> <span class="when">${niceY(d)}</span></div>
-        ${coachMode ? `<div class="checks">
-          ${byDue[d] ? `<span class="badge good">${byDue[d].length} uploaded</span>` : '<span class="badge bad">Not uploaded yet</span>'}
-          <label class="btn secondary btn-sm">Upload<input type="file" accept="image/*" multiple hidden data-up="${d}"></label>
-        </div>` : ''}
-      </div>
-      ${byDue[d] ? thumbs(byDue[d]) : ''}
-    </div>`).join('')
-    : `<p class="empty">${coachMode ? (start ? 'No photo days yet.' : 'Set a start date first.') : 'Your coach will add your photos here after Day 1 and Day 21.'}</p>`;
-
-  return `
-    <div class="card">
-      <div class="card-head"><h2>Progress photos</h2>${next ? `<span class="small muted">Next: ${esc(next.label)}, ${nice(next.due)}</span>` : ''}</div>
-      ${compare}
-      ${compare ? '<h3 class="sub-h">All photo days</h3>' : ''}
-      ${body}
-    </div>`;
-}
-
-// Tap a photo to see it full size
-document.addEventListener('click', e => {
-  const lb = $('#lightbox');
-  const th = e.target.closest('[data-view]');
-  if (th && !e.target.closest('[data-pdel]')) { $('img', lb).src = th.dataset.view; lb.hidden = false; return; }
-  if (e.target.closest('#lightbox')) { lb.hidden = true; $('img', lb).src = ''; }
-});
-document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#lightbox').hidden = true; });
-
-async function renderProgress(uid, live, coachMode) {
-  const [profile, weights, meas, photos] = await Promise.all([
-    api.getProfile(uid), api.list('weights', uid), api.list('measurements', uid), api.listPhotos(uid),
-  ]);
-  if (!live()) return;
-  if (!profile) { app().innerHTML = '<div class="card">Client not found.</div>'; return; }
-  const t = today();
-  const st = weightStats(weights, profile.goal_weight);
-  const start = profile.start_date;
-  const weekly = start ? weeklyAverages(weights, start) : [];
-  const ms = sortBy(meas, 'week');
-  const m0 = ms[0];
-  const wc = start ? weekCompare(weights, start, t) : null;
-  const recent = sortBy(weights, 'date').reverse();
-
-  const header = coachMode
-    ? `<a class="back" href="#/clients">← All clients</a>
-       <h1>${esc(profile.full_name || profile.email)}</h1>
-       <p class="sub">${esc(profile.email || '')}${start ? ` · Started ${niceY(start)} · Day ${dayNo(start, t)}` : ' · Not set up yet'}</p>`
-    : `<h1>My progress</h1><p class="sub">${start ? `Day ${dayNo(start, t)} · Week ${Math.max(1, weekNo(start, t))}` : ''}</p>`;
-
-  app().innerHTML = `
-    ${header}
-    ${st ? `
-    <div class="stats">
-      <div class="stat"><div class="k">Starting weight</div><div class="v">${fmt(st.first.kg)}</div><div class="d">kg · ${nice(st.first.date)}</div></div>
-      <div class="stat"><div class="k">Latest weight</div><div class="v">${fmt(st.last.kg)}</div><div class="d">kg · ${nice(st.last.date)}</div></div>
-      <div class="stat"><div class="k">Total change</div><div class="v ${cls(st.change)}">${signed(st.change)}</div><div class="d">kg · ${signed(st.pct)}%</div></div>
-      ${wc?.cur ? `<div class="stat"><div class="k">This week's average</div><div class="v">${fmt(wc.cur.avg)}</div><div class="d ${cls(wc.delta)}">${wc.delta === null ? 'kg' : `${signed(wc.delta)} kg vs last week`}</div></div>`
-        : `<div class="stat"><div class="k">7-day average</div><div class="v">${fmt(st.avg7)}</div><div class="d">kg</div></div>`}
-      ${profile.goal_weight ? `<div class="stat"><div class="k">To goal (${fmt(profile.goal_weight)} kg)</div><div class="v">${st.toGoal <= 0 ? 'Reached' : fmt(st.toGoal)}</div><div class="d">${st.toGoal <= 0 ? '' : st.gaining ? 'kg to gain' : 'kg to lose'}</div></div>` : ''}
-    </div>` : '<div class="card empty">No weigh-ins yet.</div>'}
-
-    <div class="card"><h2>Weight trend</h2><div class="chart-box"><canvas id="chart"></canvas></div></div>
-
-    <div class="card">
-      <h2>Weekly averages</h2>
-      ${weekly.length ? `<div class="table-wrap"><table>
-        <thead><tr><th>Week</th><th>Dates</th><th class="num">Average</th><th class="num">vs last week</th><th class="num">Low</th><th class="num">High</th><th class="num">Weigh-ins</th></tr></thead>
-        <tbody>${weekly.slice().reverse().map(r => { const [a, b] = weekRange(start, r.week); return `
-          <tr><td>${r.week < 1 ? 'Before start' : 'Week ' + r.week}</td><td class="muted">${nice(a)} – ${nice(b)}</td>
-          <td class="num"><strong>${fmt(r.avg)}</strong></td><td class="num ${cls(r.delta)}">${signed(r.delta)}</td>
-          <td class="num">${fmt(r.min)}</td><td class="num">${fmt(r.max)}</td><td class="num">${r.n}/7</td></tr>`; }).join('')}
-        </tbody></table></div>` : '<p class="empty">No data yet.</p>'}
-    </div>
-
-    <div class="card">
-      <h2>Measurements (${UNIT})</h2>
-      ${ms.length ? `<div class="table-wrap"><table>
-        <thead><tr><th>Week</th><th>Date</th>${MEAS.map(([, l]) => `<th class="num">${l}</th>`).join('')}</tr></thead>
-        <tbody>${ms.slice().reverse().map(m => `
-          <tr><td>Week ${m.week}</td><td class="muted">${nice(m.date)}</td>
-          ${MEAS.map(([k]) => { const v = num(m[k]), b = num(m0[k]); const d = v !== null && b !== null && m !== m0 ? v - b : null;
-            return `<td class="num">${fmt(v)}${d !== null ? `<span class="delta ${cls(d)}">${signed(d)}</span>` : ''}</td>`; }).join('')}</tr>`).join('')}
-        </tbody>
-        ${ms.length > 1 ? `<tfoot><tr><th colspan="2">Total change</th>${MEAS.map(([k]) => { const a = num(m0[k]), z = num(ms[ms.length - 1][k]); const d = a !== null && z !== null ? z - a : null; return `<th class="num ${cls(d)}">${signed(d)}</th>`; }).join('')}</tr></tfoot>` : ''}
-        </table></div>
-        <p class="small muted">Small numbers show the change since the first measurement.</p>` : '<p class="empty">No measurements yet.</p>'}
-    </div>
-
-    ${photosSection(photos, start, t, coachMode)}
-
-    ${coachMode ? `
-    <div class="card"><h2>Client details</h2>${profileForm(profile, { submitLabel: 'Save details' })}</div>` : ''}
-
-    <div class="card">
-      <h2>All weigh-ins</h2>
-      ${recent.length ? `<div class="table-wrap"><table>
-        <thead><tr><th>Date</th>${start ? '<th>Day</th>' : ''}<th class="num">Weight</th><th class="num">vs previous</th><th></th></tr></thead>
-        <tbody>${recent.map((w, i) => { const prev = recent[i + 1]; const d = prev ? num(w.kg) - num(prev.kg) : null; return `
-          <tr><td>${niceY(w.date)}</td>${start ? `<td class="muted">${dayNo(start, w.date)}</td>` : ''}<td class="num">${fmt(w.kg)} kg</td>
-          <td class="num ${cls(d)}">${signed(d)}</td><td class="num"><button class="btn ghost" data-del="${w.date}" title="Delete">Delete</button></td></tr>`; }).join('')}
-        </tbody></table></div>` : '<p class="empty">No weigh-ins yet.</p>'}
-    </div>`;
-
-  drawChart($('#chart'), weights);
-
-  $$('[data-del]').forEach(b => {
-    b.onclick = () => {
-      if (!confirm(`Delete the weigh-in for ${niceY(b.dataset.del)}?`)) return;
-      guard(b, async () => { await api.remove('weights', { user_id: uid, date: b.dataset.del }); toast('Deleted'); render(); });
-    };
-  });
-  if (coachMode) {
-    $$('input[data-up]').forEach(inp => {
-      inp.onchange = () => guard(inp.closest('label'), async () => {
-        const files = [...inp.files];
-        for (let i = 0; i < files.length; i++) {
-          toast(`Uploading photo ${i + 1} of ${files.length}…`);
-          await api.uploadPhoto(uid, inp.dataset.up, await shrinkPhoto(files[i]));
-        }
-        toast(files.length === 1 ? 'Photo uploaded' : `${files.length} photos uploaded`);
-        render();
-      });
-    });
-    $$('[data-pdel]').forEach(b => {
-      b.onclick = e => {
-        e.stopPropagation();
-        if (!confirm('Delete this photo? This cannot be undone.')) return;
-        guard(b, async () => { await api.deletePhoto(photos.find(p => p.id === b.dataset.pdel)); toast('Photo deleted'); render(); });
-      };
-    });
-    $('#profile-form').onsubmit = e => {
-      e.preventDefault();
-      guard($('#profile-form button'), async () => {
-        await api.saveProfile(readProfileForm(uid, profile.email));
-        toast('Details saved');
-        render();
-      });
-    };
-  }
-}
-
-async function renderClientDetail(uid, live) { return renderProgress(uid, live, true); }
-
-async function renderCoach(live) {
-  const [profiles, weights, meas, photos] = await Promise.all([
-    api.listProfiles(), api.list('weights'), api.list('measurements'), api.list('photos'),
-  ]);
-  if (!live()) return;
-  const t = today();
-  const group = rows => rows.reduce((m, r) => ((m[r.user_id] ||= []).push(r), m), {});
-  const W = group(weights), M = group(meas), P = group(photos);
-
-  const clients = profiles.filter(p => p.id !== S.user.id).map(p => {
-    const w = W[p.id] || [];
-    const st = weightStats(w, p.goal_weight);
-    const row = { p, st, setup: !!p.start_date };
-    if (p.start_date) {
-      row.day = dayNo(p.start_date, t);
-      row.week = Math.max(1, weekNo(p.start_date, t));
-      row.loggedToday = w.some(x => x.date === t);
-      row.measDone = (M[p.id] || []).some(m => m.week === row.week);
-      const due = photoSchedule(p.start_date, t).filter(s => s.due <= t).pop();
-      const n = due ? (P[p.id] || []).filter(x => x.due_date === due.due).length : 0;
-      row.photo = due ? { ...due, n } : null;
-      row.photoPending = !!due && !n;
-      row.wc = weekCompare(w, p.start_date, t);
-    }
-    return row;
-  }).sort((a, b) => (a.p.full_name || a.p.email || '').localeCompare(b.p.full_name || b.p.email || ''));
-
-  const active = clients.filter(c => c.setup);
-  const missing = active.filter(c => !c.loggedToday && c.day >= 1).length;
-  const measDue = active.filter(c => !c.measDone && c.day >= 1).length;
-  const photoPending = active.filter(c => c.photoPending).length;
-
-  const yn = (v, yes, no) => (v ? `<span class="badge good">${yes}</span>` : `<span class="badge bad">${no}</span>`);
-  const photoCell = c => {
-    if (!c.photo) return '<span class="muted">–</span>';
-    const label = c.photo.label.replace(/^Month (\d+) · /, 'M$1 ');
-    return c.photo.n ? `<span class="badge good">${label} ✓</span>` : `<span class="badge bad">${label} to upload</span>`;
-  };
-
-  app().innerHTML = `
-    <h1>Clients</h1>
-    <p class="sub">${niceY(t)}</p>
-    <div class="stats">
-      <div class="stat"><div class="k">Active clients</div><div class="v">${active.length}</div></div>
-      <div class="stat"><div class="k">Not weighed in today</div><div class="v ${missing ? 'up' : ''}">${missing}</div></div>
-      <div class="stat"><div class="k">Measurements due this week</div><div class="v">${measDue}</div></div>
-      <div class="stat"><div class="k">Photos to upload</div><div class="v">${photoPending}</div></div>
-    </div>
-    <div class="card">
-      ${clients.length ? `<div class="table-wrap"><table>
-        <thead><tr><th>Client</th><th class="num">Day</th><th class="num">Latest</th><th class="num">Change</th><th class="num">This week avg</th><th>Today</th><th>Measurements</th><th>Photos</th></tr></thead>
-        <tbody>${clients.map(c => c.setup ? `
-          <tr class="click" data-go="${c.p.id}">
-            <td><strong>${esc(c.p.full_name || c.p.email)}</strong><br><span class="small muted">${esc(c.p.email || '')}</span></td>
-            <td class="num">${c.day >= 1 ? c.day : 'Starts ' + nice(c.p.start_date)}</td>
-            <td class="num">${c.st ? fmt(c.st.last.kg) + ' kg' : '–'}${c.st ? `<br><span class="small muted">${nice(c.st.last.date)}</span>` : ''}</td>
-            <td class="num ${c.st ? cls(c.st.change) : ''}">${c.st ? signed(c.st.change) + ' kg' : '–'}${c.st ? `<br><span class="small">${signed(c.st.pct)}%</span>` : ''}</td>
-            <td class="num">${c.wc?.cur ? fmt(c.wc.cur.avg) : '–'}${c.wc?.delta != null ? `<br><span class="small ${cls(c.wc.delta)}">${signed(c.wc.delta)} vs last wk</span>` : ''}</td>
-            <td>${c.day >= 1 ? yn(c.loggedToday, 'Logged', 'Missing') : '–'}</td>
-            <td>${c.day >= 1 ? yn(c.measDone, `Wk ${c.week} ✓`, `Wk ${c.week} due`) : '–'}</td>
-            <td>${photoCell(c)}</td>
-          </tr>` : `
-          <tr class="click" data-go="${c.p.id}">
-            <td><strong>${esc(c.p.full_name || c.p.email)}</strong><br><span class="small muted">${esc(c.p.email || '')}</span></td>
-            <td colspan="7"><span class="badge warn">Signed up, not set up yet</span></td>
-          </tr>`).join('')}
-        </tbody></table></div>` : '<p class="empty">No clients yet. Send them the link to sign up.</p>'}
-    </div>`;
-  $$('[data-go]').forEach(tr => { tr.onclick = () => { location.hash = '#/client/' + tr.dataset.go; }; });
-}
-
-// ====================================================================
-// Boot
-// ====================================================================
-async function boot() {
-  $('#brand').textContent = cfg.BRAND || 'Progress Tracker';
-  document.title = cfg.BRAND || 'Progress Tracker';
-  $('#demo-banner').hidden = !DEMO;
-  if (!DEMO && !window.supabase) {
-    app().innerHTML = '<div class="card">Could not load the sign-in library. Check your internet connection and reload.</div>';
-    return;
-  }
-  try { await loadSession(await api.currentUser()); }
-  catch (e) { console.error(e); toast(e.message, true); }
-  window.addEventListener('hashchange', render);
-  api.onAuth(async user => {
-    if ((user?.id || null) === (S.user?.id || null)) return;
-    try { await loadSession(user); } catch (e) { toast(e.message, true); }
-    location.hash = user ? (S.coach ? '#/clients' : '#/log') : '';
-    render();
-  });
-  render();
-}
-
-// Exposed for tests only
-window.__pt = { addMonths, addDays, diffDays, dayNo, weekNo, photoSchedule, weeklyAverages, weightStats, avg7 };
-
-boot();
-})();
+api.onAuth(async u => { if ((u?.id || null) === (S.user?.id || null)) return; try { await enter(u); } catch (e) { toast(e.message, true); } scrollTo(0, 0); render(); });
+// Left open overnight: move on to the new day when they come back
+let shown = today();
+document.addEventListener('visibilitychange', () => { if (document.hidden || shown === today()) return; if (S.date === shown) S.date = today(); shown = today(); if (!sheet.open) render(); });
+try { await enter(await api.me()); } catch (e) { toast(e.message, true); }
+render();

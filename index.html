@@ -1,23 +1,26 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Progress Tracker</title>
-  <link rel="stylesheet" href="style.css?v=7">
-  <script src="config.js?v=4"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Win tracker</title>
+<meta name="claude:search" content="Phone app for coaching clients to photograph meals and get calories, protein, carbs and fibre, follow the meal plan and workout the coach wrote, log water, weight and tape measurements, and see a 3D body showing inches lost by area. Has a coach view of every client. Black, white, red and yellow. Also called a food diary, macro tracker, calorie counter or body progress app.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#111111">
+<meta name="apple-mobile-web-app-title" content="Win tracker">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="app.css?v=5">
 </head>
 <body>
-  <header class="top">
-    <div class="brand" id="brand">Progress Tracker</div>
-    <nav id="nav"></nav>
-  </header>
-  <div id="demo-banner" class="demo-banner" hidden>Demo mode: dummy data saved in this browser only. Connect Supabase in config.js to go live.</div>
-  <main id="app"><p class="muted">Loading…</p></main>
-  <div id="toast" class="toast" hidden></div>
-  <div id="lightbox" class="lightbox" hidden><img alt="Progress photo, full size"><button aria-label="Close">×</button></div>
-  <script src="app.js?v=8"></script>
+<main id="app"><header class="hero cover"><h1>Snap it. Log it. See it shrink.</h1><p>Loading…</p></header></main>
+<nav id="nav" aria-label="Main" hidden><button data-view="today">Today</button><button data-view="plan">Plan</button><button data-view="diary">Diary</button><button data-view="body">Body</button></nav>
+<dialog id="sheet"></dialog>
+<div id="toast" role="status" hidden></div>
+<script src="config.js?v=1"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script type="module" src="app.js?v=5"></script>
 </body>
 </html>
