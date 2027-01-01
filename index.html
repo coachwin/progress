@@ -3,24 +3,24 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Win tracker</title>
-<meta name="claude:search" content="Phone app for coaching clients to photograph meals and get calories, protein, carbs and fibre, follow the meal plan and workout the coach wrote, log water, weight and tape measurements, and see a 3D body showing inches lost by area. Has a coach view of every client. Black, white, red and yellow. Also called a food diary, macro tracker, calorie counter or body progress app.">
+<title>TeraLog</title>
+<meta name="claude:search" content="Phone app for coaching clients to photograph meals and get calories, protein, carbs, fibre and healthy fats, follow the meal plan and workout the coach wrote, log water, weight and tape measurements, and see a 3D body showing inches lost by area. Points for logging and a daily and monthly leaderboard with a podium. Has a coach view of every client. Black, gold and deep red, with a mountain-peak logo. Also called a food diary, macro tracker, calorie counter or body progress app.">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="theme-color" content="#111111">
-<meta name="apple-mobile-web-app-title" content="Win tracker">
+<meta name="theme-color" content="#0b0b0d">
+<meta name="apple-mobile-web-app-title" content="TeraLog">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=Inter:wght@400;500;600;700&display=swap">
-<link rel="stylesheet" href="app.css?v=5">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="app.css?v=16">
 </head>
 <body>
-<main id="app"><header class="hero cover"><h1>Snap it. Log it. See it shrink.</h1><p>Loading…</p></header></main>
-<nav id="nav" aria-label="Main" hidden><button data-view="today">Today</button><button data-view="plan">Plan</button><button data-view="diary">Diary</button><button data-view="body">Body</button></nav>
+<main id="app"><header class="hero race cover"><p class="brand"><svg class="peak" viewBox="0 0 200 200" aria-hidden="true"><path fill="#E3C684" d="M0 200L100 0V72L36 200Z"/><path fill="#93702F" d="M100 0L200 200H164L100 72Z"/><path fill="#C4262B" d="M100 116V200H58Z"/><path fill="#8E1418" d="M100 116L142 200H100Z"/></svg><svg class="word" role="img" aria-label="TeraLog" viewBox="0 -6 1456 212"><path fill="#fff" fill-rule="evenodd" d="M0 0H160V24H92V200H68V24H0ZM222 0H354V24H246V88H340V112H246V176H354V200H222ZM416 0H504A56 56 0 0 1 521 109L564 200H537L495 112H440V200H416ZM440 24V88H503A32 32 0 0 0 503 24ZM600 200L678 0H706L784 200H758L692 31L626 200Z"/><path fill="#E3C684" fill-rule="evenodd" d="M850 0H874V176H972V200H850ZM1104 -3A103 103 0 1 1 1103.900 -3ZM1104 21A79 79 0 1 0 1104.100 21ZM1436 42A103 103 0 1 0 1452 160V94H1362V118H1428V151A79 79 0 1 1 1418 58Z"/></svg></p><h1>Snap it. Log it. See it shrink.</h1><p>Loading…</p></header></main>
+<nav id="nav" aria-label="Main" hidden><button data-view="today"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11 12 4l8 7v9H4z"/><path d="M10 20v-5h4v5"/></svg><span>Today</span></button><button data-view="plan"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 9h6M9 13h6M9 17h3"/></svg><span>Plan</span></button><button data-view="ranks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v5a5 5 0 0 1-10 0zM7 6H4c0 3 1 4 3 4M17 6h3c0 3-1 4-3 4M12 14v4M8 20h8"/></svg><span>Ranks</span></button><button data-view="diary"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg><span>Diary</span></button><button data-view="body"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5.500" r="2.500"/><path d="M6 11c4-1.500 8-1.500 12 0M9.500 10.500 10 15l-1 6M14.500 10.500 14 15l1 6"/></svg><span>Body</span></button></nav>
 <dialog id="sheet"></dialog>
 <div id="toast" role="status" hidden></div>
 <script src="config.js?v=1"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script type="module" src="app.js?v=5"></script>
+<script type="module" src="app.js?v=16"></script>
 </body>
 </html>

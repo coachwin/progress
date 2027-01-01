@@ -3,7 +3,7 @@ self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 self.addEventListener('push', e => {
   let m = {}; try { m = e.data.json(); } catch { /* show the default below */ }
-  e.waitUntil(self.registration.showNotification(m.title || 'Win tracker', {
+  e.waitUntil(self.registration.showNotification(m.title || 'TeraLog', {
     body: m.body || 'Open the app to see what is new.', tag: m.tag || 'win', icon: 'icon-192.png', data: { view: m.view || 'today' },
   }));
 });
