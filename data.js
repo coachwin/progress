@@ -158,6 +158,16 @@ function liveApi() {
       return path;
     },
     async dropPhoto(path) { await sb.storage.from(B).remove([path]); },
+    // Their account and everything logged, then their meal photos. False when some photos are left behind
+    async deleteClient(id) {
+      const more = async () => ok(await sb.storage.from(B).list(id, { limit: 1000 })).map(f => `${id}/${f.name}`);
+      let left = await more();
+      ok(await sb.rpc('delete_client', { p_user: id }));
+      try {
+        for (let i = 0; left.length && i < 20; i++) { ok(await sb.storage.from(B).remove(left)); left = await more(); }
+      } catch (e) { console.error(e); }
+      return !left.length;
+    },
     async photoUrls(paths) {
       if (!paths.length) return {};
       const got = ok(await sb.storage.from(B).createSignedUrls(paths, 3600));
@@ -278,6 +288,7 @@ function demoApi() {
     async reminders() { return get('coach-app-demo-bell') ? 'on' : 'off'; }, async remindersOn() { put('coach-app-demo-bell', '1'); }, async bellParts(set) { for (const k in set) put(`coach-app-demo-no-${k}`, set[k] ? null : '1'); return { meals: !get('coach-app-demo-no-meals'), water: !get('coach-app-demo-no-water'), steps: !get('coach-app-demo-no-steps') }; }, async remindersOff() { put('coach-app-demo-bell', null); }, async tellPlan() { return null; },
     async save(t, row) { if (t === 'plans') row = { ...row, updated_at: new Date().toISOString() }; const r = db[t].find(x => same[t].every(k => x[k] === row[k])); r ? Object.assign(r, copy(row)) : db[t].push(copy(row)); keep(); },
     async remove(t, m) { db[t] = db[t].filter(r => !Object.entries(m).every(([k, v]) => r[k] === v)); keep(); },
+    async deleteClient(id) { for (const k in db) db[k] = db[k].filter(r => (k === 'profiles' ? r.id : r.user_id) !== id); keep(); return true; },
     // The demo's own people, plus sample ones so the board looks full
     async board(kind, date) {
       const t = today(), first = `${date.slice(0, 7)}-01`, days = kind === 'day' ? [date] : [...Array(31)].map((_, i) => addDays(first, i)).filter(x => x.slice(0, 7) === date.slice(0, 7) && x <= t);

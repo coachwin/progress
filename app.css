@@ -245,3 +245,5 @@ input[type=checkbox], input[type=radio], #s-ai, #s-board, .tick input, .tick2 in
 .better { background: #1b1813; border: 1px solid #4a3c22; }
 .prodtop { display: flex; align-items: center; gap: 16px; } .pack { position: relative; flex: none; width: 116px; height: 136px; margin: 0; border-radius: 14px; background: #1e1c21; display: grid; place-items: center; overflow: hidden; } .pack svg { width: 58px; } .pack img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; } .pack.ok { background: #fff; } .pack.ok svg { visibility: hidden; } .pack.ok img { opacity: 1; }
 .genuine { display: flex; gap: 14px; align-items: flex-start; background: #2a1113; border: 1.5px solid #c4262b; border-radius: 14px; padding: 16px; margin: 4px 0 6px; } .genuine svg { width: 30px; flex: none; color: #ff8a8d; } .genuine h3 { margin: 0; font-size: 17px; line-height: 1.3; } .genuine p { margin-top: 4px; }
+.btn.danger { background: #c4262b; color: #fff; } .btn.danger:disabled { opacity: .45; } #gone-no { margin-top: 12px; } label.tall small { display: block; }
+#gone-f { margin-top: 16px; } #name-f .btn, #gone-f .btn { margin-top: 14px; }

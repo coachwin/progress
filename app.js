@@ -1,4 +1,4 @@
-import { DEMO, AREAS, SLOTS, api, newId, parse, today, addDays, diffDays, weekNo, num, by, sum, avg7, bodyChange, cleanItems, mealTotals, shrink, faceShot, dayPoints, streak, POINTS, STEPS_GOAL, WATER_GOAL } from './data.js?v=10';
+import { DEMO, AREAS, SLOTS, api, newId, parse, today, addDays, diffDays, weekNo, num, by, sum, avg7, bodyChange, cleanItems, mealTotals, shrink, faceShot, dayPoints, streak, POINTS, STEPS_GOAL, WATER_GOAL } from './data.js?v=11';
 import { mountBody } from './body3d.js?v=5';
 import { parseWorkout, parseMeals } from './plan.js?v=1';
 import { AVOID, COUNTRIES, KEYS, product, blocked } from './products.js?v=3';
@@ -579,12 +579,35 @@ function settings(d) {
     <label for="s-board"><span><b>Weight leaderboard</b><small>Turn off to keep this client out, for example if pregnant</small></span><input id="s-board" type="checkbox" ${t.weight_board === false ? '' : 'checked'}></label>
     <label for="s-country"><span><b>Country</b><small>Only products sold there are suggested</small></span><select id="s-country">${Object.entries(COUNTRIES).map(([k, n]) => `<option value="${k}" ${k === (t.country || 'MY') ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
     <fieldset><legend><b>Things to avoid</b><small>Tips and products leave these out</small></legend>${AVOID.map(([k, l]) => `<label class="tick"><input type="checkbox" data-avoid="${k}" ${(t.avoid || []).includes(k) ? 'checked' : ''}><span>${l}</span></label>`).join('')}</fieldset>
-    <button class="btn big">Save</button></form>${p.photo ? '<button class="link del" id="s-nopic">Delete profile picture</button>' : ''}`);
+    <button class="btn big">Save</button></form>${p.photo ? '<button class="link del" id="s-nopic">Delete profile picture</button>' : ''}
+    <div class="acts"><button class="btn line" id="s-name">Change name</button><button class="link del" id="s-gone">Delete client</button></div>`);
+  $('#s-name').onclick = () => rename(d); $('#s-gone').onclick = () => deleteClient(d);
   if ($('#s-nopic')) twoTap($('#s-nopic'), async () => { await api.saveProfile({ id: d.u, photo: null }); sheet.close(); toast('Picture deleted'); render(); });
   $('#set-f').onsubmit = e => { e.preventDefault(); busy($('#set-f button'), async () => {
     await api.saveProfile({ id: d.u, goal_weight: num($('#s-goal').value), start_date: $('#s-start').value || null, sex: $('#s-sex').value });
     await api.save('targets', { user_id: d.u, kcal: num($('#s-kcal').value), protein_g: num($('#s-prot').value), carbs_g: num($('#s-carb').value), fibre_g: num($('#s-fib').value), good_fat_g: num($('#s-good').value), water_ml: num($('#s-water').value) ? Math.round(num($('#s-water').value) * 1000) : null, photo_reader: $('#s-ai').checked, steps_goal: num($('#s-steps').value), weight_board: $('#s-board').checked, goal: $('#s-way').value, country: $('#s-country').value, avoid: $$('[data-avoid]').filter(c => c.checked).map(c => c.dataset.avoid) });
     sheet.close(); toast('Saved'); render();
+  }); };
+}
+
+function rename(d) {
+  openSheet(`<h2>Change name</h2><form id="name-f"><label class="tall" for="new-n">Name<small>Other clients see this on the leaderboard</small></label><input id="new-n" required maxlength="80" autocomplete="off" value="${esc(d.profile.full_name || '')}"><button class="btn big">Save name</button></form>`);
+  $('#name-f').onsubmit = e => { e.preventDefault(); busy($('#name-f button'), async () => {
+    const v = $('#new-n').value.trim(); if (!v) throw new Error('Type a name first.');
+    await api.saveProfile({ id: d.u, full_name: v }); sheet.close(); toast('Name changed'); render();
+  }); };
+}
+
+function deleteClient(d) {
+  const name = (d.profile.full_name || d.profile.email || 'Client').trim(), same = v => v.trim().replace(/\s+/g, ' ').toLowerCase() === name.replace(/\s+/g, ' ').toLowerCase();
+  const n = (x, one, many = `${one}s`) => `${x} ${x === 1 ? one : many}`;
+  openSheet(`<h2>Delete ${esc(name)}?</h2><p>This deletes ${esc(name)}'s account and everything logged: ${n(d.weights.length, 'weigh-in')}, ${n(d.meals.length, 'meal')}, ${n(d.measurements.length, 'week')} of measurements, plans, photos and points.</p><p class="note">This can't be undone.</p>
+    <form id="gone-f"><label class="tall" for="gone-n">Type <b>${esc(name)}</b> to confirm</label><input id="gone-n" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn big danger" disabled>Delete for good</button></form><button class="btn line" id="gone-no">Keep ${esc(name.split(' ')[0])}</button>`);
+  const b = $('#gone-f button'); $('#gone-n').oninput = e => { b.disabled = !same(e.target.value); };
+  $('#gone-no').onclick = () => sheet.close();
+  $('#gone-f').onsubmit = e => { e.preventDefault(); if (!same($('#gone-n').value)) return; busy(b, async () => {
+    const clean = await api.deleteClient(d.u); sheet.close();
+    go('today', { client: null }); toast(clean ? `${name} is deleted` : `${name} is deleted, but some meal photos are still in storage.`, !clean);
   }); };
 }
 
