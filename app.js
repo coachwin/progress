@@ -1,6 +1,8 @@
-import { DEMO, AREAS, SLOTS, api, newId, parse, today, addDays, diffDays, weekNo, num, by, sum, avg7, bodyChange, cleanItems, mealTotals, shrink, faceShot, dayPoints, streak, POINTS, STEPS_GOAL, WATER_GOAL } from './data.js?v=11';
+import { DEMO, AREAS, SLOTS, api, newId, parse, today, addDays, diffDays, weekNo, num, by, sum, avg7, bodyChange, cleanItems, mealTotals, shrink, faceShot, dayPoints, streak, POINTS, STEPS_GOAL, WATER_GOAL } from './data.js?v=12';
 import { mountBody } from './body3d.js?v=5';
 import { parseWorkout, parseMeals } from './plan.js?v=1';
+import { unitOf, inches, toInches, oddOne } from './tape.js?v=1';
+import { flagHtml, codeOptions, localPart, readPhone } from './phone.js?v=1';
 import { AVOID, COUNTRIES, KEYS, product, blocked } from './products.js?v=3';
 import { ENOUGH, look, mealTips, weekTips, wins, productIdeas } from './tips.js?v=6';
 
@@ -70,7 +72,7 @@ async function render() {
   body?.dispose(); body = null;
   const nav = $('#nav');
   if (!S.user) { nav.hidden = true; return login(); }
-  if (!S.coach && !S.profile?.start_date) { nav.hidden = true; return setup(); }
+  if (!S.coach && !(S.profile?.start_date && S.profile.photo && S.profile.phone)) { nav.hidden = true; return setup(); }
   if (S.coach && !S.client) { nav.hidden = true; return (S.view === 'ranks' ? ranks(null, live) : clients(live)).catch(fail); }
   nav.hidden = false; $('[data-view=ranks]', nav).hidden = S.coach;
   $$('button', nav).forEach(b => { b.dataset.view === S.view ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'); b.onclick = () => go(b.dataset.view, { date: today() }); });
@@ -80,7 +82,7 @@ async function render() {
     const [profile, weights, measurements, meals, targets, plans, seen, water, picks, steps, prefs] = await Promise.all([api.profile(u), api.list('weights', { uid: u }), api.list('measurements', { uid: u }), api.list('meals', { uid: u }), api.list('targets', { uid: u }), api.list('plans', { uid: u }), api.list('plan_seen', { uid: u }), api.list('water', { uid: u }), api.list('picks', { uid: u }), api.list('steps', { uid: u }), api.list('board_prefs', { uid: u })]);
     if (!live()) return;
     const d = { u, profile: profile || {}, weights: by(weights, 'date'), measurements: by(measurements, 'week'), meals: by(meals, 'time'), target: targets[0] || {}, plans, water, picks, steps, prefs: prefs[0] };
-    d.avoid = d.target.avoid || []; d.country = d.target.country || 'MY'; d.sex = d.profile.sex || 'female';
+    d.avoid = d.target.avoid || []; d.country = d.target.country || (d.profile.flag ? COUNTRIES[d.profile.flag] ? d.profile.flag : 'OTHER' : 'MY'); d.sex = d.profile.sex || 'female';
     d.isNew = k => { const p = plans.find(x => x.kind === k), s = seen.find(x => x.kind === k); return !!p && (!s || Date.parse(s.version) !== Date.parse(p.updated_at)); };
     $('[data-view=plan]', nav).classList.toggle('dot', !S.coach && (d.isNew('meal') || d.isNew('workout')));
     await { today: dayView, plan: planView, diary, body: bodyView, ranks }[S.view](d, live);
@@ -88,10 +90,10 @@ async function render() {
 }
 
 const initials = n => String(n).trim().split(/\s+/).map(x => [...x][0]).slice(0, 2).join('').toUpperCase();
-const face = r => `<span class="face">${/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(r.photo || '') ? `<img src="${r.photo}" alt="">` : esc(initials(r.name))}</span>`;
+const face = r => `<span class="av"><span class="face">${/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(r.photo || '') ? `<img src="${r.photo}" alt="">` : esc(initials(r.name))}</span>${flagHtml(r.flag)}</span>`;
 const topRow = d => (S.coach
   ? `<div class="who"><button class="link" id="back">All clients</button><b>${esc(d.profile.full_name || d.profile.email)}</b><button class="link" id="settings">Targets</button></div>`
-  : `<div class="who"><button class="mebtn" id="me" aria-label="My picture and leaderboard settings">${face({ name: d.profile.full_name || 'Me', photo: d.profile.photo })}<b>Hi ${esc((d.profile.full_name || '').split(' ')[0])}</b></button><button class="link" id="out">Sign out</button></div>`);
+  : `<div class="who"><button class="mebtn" id="me" aria-label="My picture and leaderboard settings">${face({ name: d.profile.full_name || 'Me', photo: d.profile.photo, flag: d.profile.flag })}<b>Hi ${esc((d.profile.full_name || '').split(' ')[0])}</b></button><button class="link" id="out">Sign out</button></div>`);
 function wireTop(d) {
   if ($('#back')) $('#back').onclick = () => go('today', { client: null });
   if ($('#me')) $('#me').onclick = () => busy($('#me'), () => meSheet(d));
@@ -363,7 +365,7 @@ async function ranks(d, live) {
       <div class="dates"><button id="b-prev" aria-label="Earlier">‹</button><h1>${when}</h1><button id="b-next" aria-label="Later" ${thisOne ? 'disabled' : ''}>›</button></div>
       ${open.length ? `<div class="podium">${step(pod[1], 2)}${step(pod[0], 1)}${step(pod[2], 3)}</div>` : `<p class="empty">${loss ? 'No results for this month yet.' : thisOne ? 'No one is on the board yet. The first to log takes the top.' : 'No one was on the board.'}</p>`}</header>
     ${S.coach ? '' : `<p class="myline">${esc(say)}</p>`}
-    ${!S.coach && !noTargets && !mine ? `<section class="join"><h2>Put a face to your name</h2><p>Other clients can see your name and points here. Add your picture, and choose if your weight progress shows too.</p><button class="btn dark big" id="join">Set up my profile</button></section>` : ''}
+    ${!S.coach && !noTargets && !mine ? `<section class="join"><h2>You're on the leaderboard</h2><p>Other clients can see your name, picture and points here. Choose if your weight progress shows too.</p><button class="btn dark big" id="join">Set up my profile</button></section>` : ''}
     ${rest.length || (me && !me.place) ? `<section class="board"><ol>${rest.map(line).join('')}${me && !me.place ? line(me) : ''}</ol></section>` : ''}
     ${hid.length ? `<section class="board"><h2>Hidden from the others</h2><p class="quiet">They haven't said yes to showing on this board. Only you see this list.</p><ol>${hid.map(line).join('')}</ol></section>` : ''}
     <section class="how"><h2>${loss ? 'How this works' : 'How to get points'}</h2>${loss
@@ -376,20 +378,32 @@ async function ranks(d, live) {
   $('#b-prev').onclick = () => move(-1); $('#b-next').onclick = () => move(1);
   if ($('#join')) $('#join').onclick = () => meSheet(d);
 }
+// Picture and contact number: asked for at the start, changed later from the client's own sheet
+const picBox = `<div class="mepic"><span id="me-face"></span><div><label class="btn line">Take a selfie<input type="file" data-pic accept="image/*" capture="user"></label><label class="btn line">Choose from gallery<input type="file" data-pic accept="image/*"></label></div></div>`;
+const phoneBox = p => `<label class="tall" for="ph-n">WhatsApp number<small>Only your coach sees the number. Others see your country's flag.</small></label><div class="phone"><select id="ph-c" aria-label="Country code">${codeOptions(p?.flag || 'MY')}</select><input id="ph-n" type="tel" inputmode="tel" autocomplete="tel" required maxlength="24" placeholder="12 345 6789" value="${esc(localPart(p?.phone, p?.flag))}"></div>`;
+function wirePic(photo, p, set) {
+  const draw = () => { const tel = readPhone($('#ph-n').value, $('#ph-c').value); $('#me-face').innerHTML = face({ name: p?.full_name || $('#n')?.value || '?', photo, flag: tel ? tel.flag : $('#ph-c').value }); };
+  draw(); $('#ph-c').onchange = draw;
+  $('#ph-n').oninput = () => { const tel = /^(\+|00)/.test($('#ph-n').value.trim()) && readPhone($('#ph-n').value, $('#ph-c').value); if (tel) $('#ph-c').value = tel.flag; draw(); };
+  $$('[data-pic]').forEach(i => { i.onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) busy(null, async () => { photo = await faceShot(f); if ($('#me-face')) { set(photo); draw(); $('#toast').hidden = true; } }); }; });
+}
+const needPic = photo => { if (!photo) throw new Error('Add your picture first. Take a selfie or choose one from your gallery.'); };
+const needPhone = () => { const tel = readPhone($('#ph-n').value, $('#ph-c').value); if (!tel) throw new Error('Check your WhatsApp number and country.'); return tel; };
+
 // The client's own picture and what others see
 async function meSheet(d) {
   const mine = (await api.list('board_prefs', { uid: d.u }))[0], canLose = d.target.weight_board !== false, gain = d.target.goal === 'gain'; let photo = d.profile.photo || null;
   openSheet(`<h2>${esc(d.profile.full_name || 'Me')}</h2><form id="me-f">
-      <div class="mepic"><span id="me-face"></span><div><label class="btn line">${photo ? 'Change picture' : 'Add my picture'}<input type="file" id="me-file" accept="image/*"></label><button type="button" class="link" id="me-none">Remove picture</button></div></div>
+      ${picBox}
+      ${phoneBox(d.profile)}
       <p class="quiet">Other clients see your name, picture and points on the leaderboard.</p>
       <label class="tick2"><input type="checkbox" id="j-points" ${mine?.points === false ? '' : 'checked'}><span><b>Show me on the points boards</b><small>Untick to hide yourself</small></span></label>
       ${canLose ? `<fieldset class="sexes"><legend>Show my weight progress too?</legend>${[['yes', 'Yes'], ['no', 'No']].map(([k, n]) => `<label><input type="radio" name="wt" value="${k}" required ${mine && (mine.weight ? 'yes' : 'no') === k ? 'checked' : ''}><span>${n}</span></label>`).join('')}<p class="quiet">Others see the % you ${gain ? 'gained' : 'lost'} this month. Never your weight in kg.</p></fieldset>` : ''}
       <button class="btn big">Save</button><p class="quiet">You can change this any time.</p></form>`);
-  const draw = () => { $('#me-face').innerHTML = face({ name: d.profile.full_name || 'Me', photo }); $('#me-none').hidden = !photo; };
-  draw(); $('#me-none').onclick = () => { photo = null; draw(); };
-  $('#me-file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) busy(null, async () => { photo = await faceShot(f); if ($('#me-face')) draw(); }); };
+  wirePic(photo, d.profile, p => { photo = p; });
   $('#me-f').onsubmit = e => { e.preventDefault(); busy($('#me-f .btn.big'), async () => {
-    if (photo !== (d.profile.photo || null)) await api.saveProfile({ id: d.u, photo });
+    const tel = needPhone(); needPic(photo);
+    await api.saveProfile({ id: d.u, photo, ...tel }); S.profile = { ...S.profile, photo, ...tel };
     await api.save('board_prefs', { user_id: d.u, points: $('#j-points').checked, weight: canLose ? $('[name=wt]:checked').value === 'yes' : !!mine?.weight });
     sheet.close(); toast('Saved'); render();
   }); };
@@ -529,17 +543,33 @@ function mealSheet(d, m, { url, file, note } = {}) {
 // ------------------------------------------------------------ measurements
 const HOW = { chest: 'Around the fullest part', waist: 'Narrowest part, above the belly button', hip: 'Around the widest part', arm: 'Halfway from shoulder to elbow', thigh: 'Halfway from hip to knee' };
 function tapeSheet(d, week, date) {
-  const cur = d.measurements.find(m => m.week === week), last = d.measurements.filter(m => m.week < week).pop();
-  openSheet(`<h2>Week ${week} measurements</h2><p class="quiet">In inches. Keep the tape flat and snug, and use the same side each week.</p>
-    <form id="tape-f">${AREAS.map(([k, n]) => `<label for="t-${k}"><span><b>${n}</b><small>${HOW[k]}${last && num(last[k]) ? ` · last ${f1(last[k])}` : ''}</small></span><input id="t-${k}" type="number" inputmode="decimal" step="0.1" min="4" max="100" value="${cur && num(cur[k]) !== null ? f1(cur[k]) : ''}" placeholder="in"></label>`).join('')}
+  const cur = d.measurements.find(m => m.week === week), was = d.measurements.filter(m => m.week < week).pop(), last = was && toInches(was);
+  openSheet(`<h2>Week ${week} measurements</h2><p class="quiet">Keep the tape flat and snug, and use the same side each week.</p>
+    <div class="slots" role="group" aria-label="Inches or centimetres"><button type="button" data-unit="in">Inches</button><button type="button" data-unit="cm">Centimetres</button></div><p class="note" id="cm-note" role="status" hidden></p>
+    <form id="tape-f">${AREAS.map(([k, n]) => `<label for="t-${k}"><span><b>${n}</b><small>${HOW[k]}${last && num(last[k]) ? ` · last ${f1(last[k])} in` : ''}</small><small class="conv" id="c-${k}"></small></span><input id="t-${k}" type="number" inputmode="decimal" step="0.1" min="4" max="250" value="${cur && num(cur[k]) !== null ? f1(cur[k]) : ''}" ></label>`).join('')}
     <button class="btn big">Save measurements</button></form>${cur ? '<button class="link del" id="del-t">Delete this week</button>' : ''}`);
+  // Picks the unit from the numbers, until someone taps Inches or Centimetres
+  let unit = 'in', chosen = false;
+  const typed = () => Object.fromEntries(AREAS.map(([k]) => [k, num($(`#t-${k}`).value)]));
+  const show = () => {
+    const row = typed(); if (!chosen) unit = unitOf(row);
+    $$('[data-unit]', sheet).forEach(b => b.setAttribute('aria-pressed', b.dataset.unit === unit));
+    $('#cm-note').hidden = unit !== 'cm'; $('#cm-note').textContent = chosen ? 'We turn these into inches for you.' : 'These look like centimetres, so we turn them into inches for you. Used inches? Tap Inches.';
+    AREAS.forEach(([k]) => { $(`#t-${k}`).placeholder = unit; const i = inches(k, row[k], chosen && unit === 'in' ? 'in' : unit); $(`#c-${k}`).textContent = i && Math.abs(i - row[k]) > 0.05 ? `Saves as ${f1(i)} inches` : ''; });
+  };
+  $$('[data-unit]', sheet).forEach(b => { b.onclick = () => { unit = b.dataset.unit; chosen = true; show(); }; });
+  $('#tape-f').oninput = () => { delete $('#tape-f').dataset.sure; show(); }; show();
   $('#tape-f').onsubmit = e => { e.preventDefault(); busy($('#tape-f button'), async () => {
-    const row = { user_id: d.u, week, date: cur?.date || date };
-    for (const [k] of AREAS) row[k] = num($(`#t-${k}`).value);
+    const row = { user_id: d.u, week, date: cur?.date || date, ...toInches(typed(), unit) }, form = $('#tape-f');
     if (AREAS.every(([k]) => row[k] === null)) throw new Error('Fill in at least one measurement.');
-    // A jump this big in a week is nearly always a typo or centimetres
+    const bad = !form.dataset.sure && oddOne(row);
+    if (bad) {
+      const n = AREAS.find(([k]) => k === bad[0])[1];
+      form.dataset.sure = 1; throw new Error(bad[1] === 'legs' ? 'Your thigh is almost as big as your hips. Measure one leg only. If it is right, save again.' : `${n} looks too ${bad[1]} at ${f1(row[bad[0]])} inches. Check it. If it is right, save again.`);
+    }
+    // A jump this big in a week is nearly always a typo
     const odd = last && AREAS.find(([k]) => row[k] && num(last[k]) && Math.abs(row[k] - last[k]) > Math.max(3, last[k] * 0.15));
-    if (odd && !e.target.dataset.sure) { e.target.dataset.sure = 1; throw new Error(`${odd[1]} is very different from last time (${f1(last[odd[0]])}). Check it's in inches, then save again.`); }
+    if (odd && !form.dataset.sure) { form.dataset.sure = 1; throw new Error(`${odd[1]} is very different from last time (${f1(last[odd[0]])} inches, now ${f1(row[odd[0]])}). Check it. If it is right, save again.`); }
     before(d, row.date); await api.save('measurements', row); sheet.close(); toast('Measurements saved'); go('body');
   }); };
   if ($('#del-t')) twoTap($('#del-t'), async () => { await api.remove('measurements', { user_id: d.u, week }); sheet.close(); toast('Week deleted'); render(); });
@@ -555,7 +585,7 @@ async function clients(live) {
   }).sort((a, b) => a.m.length - b.m.length || (a.p.full_name || '').localeCompare(b.p.full_name || ''));
   const quiet = rows.filter(r => r.p.start_date && !r.m.length).length;
   app.innerHTML = `<header class="hero race">${LANES}<div class="who"><b>Coach</b><button class="link" id="out">Sign out</button></div><h1>${rows.length} client${rows.length === 1 ? '' : 's'}</h1><p>${quiet ? `${quiet} ${quiet === 1 ? 'has' : 'have'} no meals logged today, shown first.` : 'Everyone has logged a meal today.'}</p><button class="btn gold" id="to-ranks">${ICON.crown}Leaderboard</button></header>
-    <section class="list">${rows.map(r => `<button data-client="${esc(r.p.id)}">${face({ name: r.p.full_name || r.p.email || '?', photo: r.p.photo })}<span class="what"><b>${esc(r.p.full_name || r.p.email)}</b><small>${!r.p.start_date ? 'Signed up, not set up yet' : `${r.m.length ? `${r.m.length} meals, ${int(sum(r.m, 'kcal'))} kcal · ${macros(totals(r.m))}` : 'No meals today'} · ${r.ml ? `${litres(r.ml)} water` : 'no water'} · ${r.steps[0] ? `${int(r.steps[0])} steps` : r.steps[1] ? `${int(r.steps[1])} steps yesterday` : 'no steps'} · ${r.weighed ? 'weighed in' : 'no weigh-in'}`}</small></span>
+    <section class="list">${rows.map(r => `<button data-client="${esc(r.p.id)}">${face({ name: r.p.full_name || r.p.email || '?', photo: r.p.photo, flag: r.p.flag })}<span class="what"><b>${esc(r.p.full_name || r.p.email)}</b><small>${!r.p.start_date ? 'Signed up, not set up yet' : `${r.m.length ? `${r.m.length} meals, ${int(sum(r.m, 'kcal'))} kcal · ${macros(totals(r.m))}` : 'No meals today'} · ${r.ml ? `${litres(r.ml)} water` : 'no water'} · ${r.steps[0] ? `${int(r.steps[0])} steps` : r.steps[1] ? `${int(r.steps[1])} steps yesterday` : 'no steps'} · ${r.weighed ? 'weighed in' : 'no weigh-in'}`}</small></span>
       <span class="nums"><b>${r.kg === null ? '–' : `${r.kg >= 0 ? '−' : '+'}${f1(Math.abs(r.kg))} kg`}</b><small>${r.inches === null ? '' : `${r.inches >= 0 ? '−' : '+'}${f1(Math.abs(r.inches))} in`}</small></span></button>`).join('') || '<p class="quiet">No clients yet. Send them this page\'s link to sign up.</p>'}</section>`;
   wireTop({}); $('#to-ranks').onclick = () => go('ranks', { board: 'month', bdate: today() });
   $$('[data-client]').forEach(b => { b.onclick = () => go('today', { client: b.dataset.client, date: today() }); });
@@ -563,7 +593,7 @@ async function clients(live) {
 
 function settings(d) {
   const p = d.profile, t = d.target;
-  openSheet(`<h2>${esc(p.full_name || p.email)}</h2><form id="set-f">
+  openSheet(`<h2>${esc(p.full_name || p.email)}</h2>${p.phone ? `<p>WhatsApp: <a class="link" href="https://wa.me/${esc(p.phone.slice(1))}" target="_blank" rel="noopener">${esc(p.phone)}</a></p>` : '<p class="quiet">No WhatsApp number yet. TeraLog asks for it next time this client opens the app.</p>'}<form id="set-f">
     <label for="s-kcal"><span><b>Calories a day</b></span><input id="s-kcal" type="number" inputmode="numeric" min="800" max="5000" value="${t.kcal ?? ''}"></label>
     <label for="s-prot"><span><b>Protein a day (g)</b></span><input id="s-prot" type="number" inputmode="numeric" min="20" max="400" value="${t.protein_g ?? ''}"></label>
     <label for="s-carb"><span><b>Carbs a day (g)</b></span><input id="s-carb" type="number" inputmode="numeric" min="0" max="600" value="${t.carbs_g ?? ''}"></label>
@@ -577,7 +607,7 @@ function settings(d) {
     <label for="s-start"><span><b>Start date</b><small>Week numbers count from here</small></span><input id="s-start" type="date" value="${esc(p.start_date || today())}"></label>
     <label for="s-ai"><span><b>Meal photo reader</b><small>Each photo costs you a little. Turn on for paying clients.</small></span><input id="s-ai" type="checkbox" ${t.photo_reader ? 'checked' : ''}></label>
     <label for="s-board"><span><b>Weight leaderboard</b><small>Turn off to keep this client out, for example if pregnant</small></span><input id="s-board" type="checkbox" ${t.weight_board === false ? '' : 'checked'}></label>
-    <label for="s-country"><span><b>Country</b><small>Only products sold there are suggested</small></span><select id="s-country">${Object.entries(COUNTRIES).map(([k, n]) => `<option value="${k}" ${k === (t.country || 'MY') ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+    <label for="s-country"><span><b>Country</b><small>Only products sold there are suggested</small></span><select id="s-country">${Object.entries(COUNTRIES).map(([k, n]) => `<option value="${k}" ${k === d.country ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
     <fieldset><legend><b>Things to avoid</b><small>Tips and products leave these out</small></legend>${AVOID.map(([k, l]) => `<label class="tick"><input type="checkbox" data-avoid="${k}" ${(t.avoid || []).includes(k) ? 'checked' : ''}><span>${l}</span></label>`).join('')}</fieldset>
     <button class="btn big">Save</button></form>${p.photo ? '<button class="link del" id="s-nopic">Delete profile picture</button>' : ''}
     <div class="acts"><button class="btn line" id="s-name">Change name</button><button class="link del" id="s-gone">Delete client</button></div>`);
@@ -635,10 +665,19 @@ function login() {
   }); };
 }
 function setup() {
-  app.innerHTML = `<header class="hero race cover">${LANES}${BRAND}<h1>Welcome</h1><p>Three quick things and you're in.</p></header><section class="login"><form id="start-f"><label for="n">Your name</label><input id="n" required maxlength="80" autocomplete="name" value="${esc(S.profile?.full_name)}"><label for="sd">Day you started with your coach</label><input id="sd" type="date" required max="${today()}" value="${today()}"><fieldset class="sexes"><legend>You are</legend>${[['female', 'Female'], ['male', 'Male']].map(([k, n]) => `<label><input type="radio" name="sex" value="${k}" required ${S.profile?.sex === k ? 'checked' : ''}><span>${n}</span></label>`).join('')}<p class="quiet">So your 3D body looks right.</p></fieldset><button class="btn big">Start</button></form></section>`;
-  $('#start-f').onsubmit = e => { e.preventDefault(); busy($('#start-f button'), async () => {
-    await api.saveProfile({ id: S.user.id, email: S.user.email, full_name: $('#n').value.trim(), start_date: $('#sd').value, sex: $('[name=sex]:checked').value });
-    S.profile = await api.profile(S.user.id); render();
+  const p = S.profile, old = !!p?.start_date; let photo = p?.photo || null; // old: already using the app, only the new parts are missing
+  app.innerHTML = `<header class="hero race cover">${LANES}${BRAND}<h1>${old ? 'Finish your profile' : 'Welcome'}</h1><p>${old ? 'Add your picture and number, then carry on. Everything you logged is still here.' : "A few quick things and you're in."}</p></header><section class="login"><form id="start-f">
+    <h2>Your picture</h2>${picBox}<p class="quiet">Other clients see your name, picture and points on the leaderboard.</p>
+    <label for="n">Your name</label><input id="n" required maxlength="80" autocomplete="name" value="${esc(p?.full_name)}">
+    ${phoneBox(p)}
+    ${old ? '' : `<label for="sd">Day you started with your coach</label><input id="sd" type="date" required max="${today()}" value="${today()}">`}
+    <fieldset class="sexes"><legend>You are</legend>${[['female', 'Female'], ['male', 'Male']].map(([k, n]) => `<label><input type="radio" name="sex" value="${k}" required ${p?.sex === k ? 'checked' : ''}><span>${n}</span></label>`).join('')}<p class="quiet">So your 3D body looks right.</p></fieldset><button class="btn big">${old ? 'Save and carry on' : 'Start'}</button></form><button class="link" id="out2">Sign out</button></section>`;
+  wirePic(photo, p, x => { photo = x; });
+  $('#out2').onclick = () => api.signOut();
+  $('#start-f').onsubmit = e => { e.preventDefault(); busy($('#start-f .btn.big'), async () => {
+    const tel = needPhone(); needPic(photo);
+    await api.saveProfile({ id: S.user.id, email: S.user.email, full_name: $('#n').value.trim(), start_date: old ? p.start_date : $('#sd').value, sex: $('[name=sex]:checked').value, photo, ...tel });
+    S.profile = await api.profile(S.user.id); scrollTo(0, 0); render();
   }); };
 }
 

@@ -247,3 +247,7 @@ input[type=checkbox], input[type=radio], #s-ai, #s-board, .tick input, .tick2 in
 .genuine { display: flex; gap: 14px; align-items: flex-start; background: #2a1113; border: 1.5px solid #c4262b; border-radius: 14px; padding: 16px; margin: 4px 0 6px; } .genuine svg { width: 30px; flex: none; color: #ff8a8d; } .genuine h3 { margin: 0; font-size: 17px; line-height: 1.3; } .genuine p { margin-top: 4px; }
 .btn.danger { background: #c4262b; color: #fff; } .btn.danger:disabled { opacity: .45; } #gone-no { margin-top: 12px; } label.tall small { display: block; }
 #gone-f { margin-top: 16px; } #name-f .btn, #gone-f .btn { margin-top: 14px; }
+.conv { color: #ecd398 !important; font-weight: 600; } .conv:empty { display: none; }
+.av { position: relative; display: inline-grid; justify-items: center; align-content: start; } .flag { font: 20px/1 "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; margin-top: -9px; position: relative; } .mebtn .flag { font-size: 15px; margin-top: -7px; } .mepic .flag { font-size: 30px; margin-top: -14px; }
+.mepic > div { display: grid; gap: 8px; flex: 1; } .mepic .btn { margin: 0; } .phone { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 8px; margin-top: 6px; } .login .mepic label { display: inline-flex; margin: 0; } .login label small { font-weight: 400; }
+.phone { margin-bottom: 14px; } .list .flag, .board .flag, .pod .flag { margin-top: -6px; }

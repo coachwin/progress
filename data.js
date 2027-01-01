@@ -222,7 +222,7 @@ When you can hit the top reps for all sets, go up 1 kg.
 Any sharp pain or dizziness, stop and text me.`;
 
 function demoApi() {
-  const KEY = 'coach-app-demo-9', ME = 'coach-app-demo-me';
+  const KEY = 'coach-app-demo-10', ME = 'coach-app-demo-me';
   const get = k => { try { return localStorage.getItem(k); } catch { return null; } };
   const put = (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); return true; } catch { return false; } };
   const F = { // sample foods: name, portion, kcal, protein, carbs, fat, fibre, healthy fat
@@ -235,6 +235,13 @@ function demoApi() {
   };
   const dish = (...k) => k.map(x => { const [name, portion, kcal, protein, carbs, fat, fibre, good] = F[x]; return { name, portion, qty: 1, kcal, protein, carbs, fibre, fat, good }; });
 
+  // A drawn head and shoulders. Daniel has none, so the "finish your profile" screen can be tried
+  function demoFace(i) {
+    const c = document.createElement('canvas'), x = c.getContext('2d'); c.width = c.height = 96;
+    x.fillStyle = ['#8e1418', '#93702f', '#3a3540', '#c9a55a', '#6b2a2d'][i % 5]; x.fillRect(0, 0, 96, 96); x.fillStyle = '#f0d9a2';
+    x.beginPath(); x.arc(48, 38, 17, 0, 7); x.fill(); x.beginPath(); x.ellipse(48, 92, 32, 30, 0, 0, 7); x.fill();
+    return c.toDataURL('image/jpeg', 0.8);
+  }
   function seed() {
     const t = today(), d = { profiles: [], weights: [], measurements: [], meals: [], targets: [], plans: [], plan_seen: [], water: [], picks: [], steps: [], board_prefs: [] };
     d.profiles.push({ id: 'coach', email: 'coach@demo.test', full_name: 'Coach', start_date: null });
@@ -247,7 +254,7 @@ function demoApi() {
     ];
     for (const [id, full_name, days, kg0, rate, tape, drop, kcal, protein_g, late, sex = 'female', goal = 'lose'] of people) {
       const start = addDays(t, -days);
-      d.profiles.push({ id, email: `${id}@demo.test`, full_name, sex, start_date: start, goal_weight: Math.round(kg0 * (goal === 'gain' ? 1.12 : 0.88)) });
+      d.profiles.push({ id, email: `${id}@demo.test`, full_name, sex, ...(id === 'daniel' ? {} : { photo: demoFace(d.profiles.length), flag: id === 'meiling' ? 'SG' : 'MY', phone: id === 'meiling' ? '+6590000000' : '+60120000000' }), start_date: start, goal_weight: Math.round(kg0 * (goal === 'gain' ? 1.12 : 0.88)) });
       d.plans.push({ user_id: id, kind: 'meal', body: MEAL_PLAN, updated_at: new Date().toISOString() }, { user_id: id, kind: 'workout', body: WORKOUT, updated_at: new Date(Date.now() - 9 * 864e5).toISOString() });
       d.plan_seen.push({ user_id: id, kind: 'workout', version: d.plans[d.plans.length - 1].updated_at });
       d.targets.push({ user_id: id, kcal, protein_g, carbs_g: 130, fibre_g: 25, good_fat_g: 25, water_ml: 4000, steps_goal: 8000, weight_board: true, goal, photo_reader: true, country: id === 'meiling' ? 'SG' : 'MY', avoid: id === 'priya' ? ['vegetarian'] : [] });
@@ -296,9 +303,9 @@ function demoApi() {
         const of = k => db[k].filter(r => r.user_id === g.user_id), n = db.board_prefs.find(x => x.user_id === g.user_id), all = { target: g, ...Object.fromEntries(['weights', 'meals', 'water', 'steps', 'measurements'].map(k => [k, of(k)])) };
         const w = by(all.weights.filter(x => days.includes(x.date)), 'date').map(x => x.kg), a = mean(w.slice(0, 3)), b = mean(w.slice(-3));
         const who = db.profiles.find(p => p.id === g.user_id), up = g.goal === 'gain';
-        return { name: who.full_name, photo: who.photo || null, gain: up, me: g.user_id === me, hidden: !(kind === 'weight' ? n?.weight ?? false : n?.points ?? true), value: kind === 'weight' ? (w.length >= 4 && g.weight_board !== false ? Math.min(5, Math.round((up ? b - a : a - b) / a * 1000) / 10) : 0) : days.reduce((s, x) => s + dayPoints(all, x).total, 0) };
+        return { name: who.full_name, photo: who.photo || null, flag: who.flag || null, gain: up, me: g.user_id === me, hidden: !(kind === 'weight' ? n?.weight ?? false : n?.points ?? true), value: kind === 'weight' ? (w.length >= 4 && g.weight_board !== false ? Math.min(5, Math.round((up ? b - a : a - b) / a * 1000) / 10) : 0) : days.reduce((s, x) => s + dayPoints(all, x).total, 0) };
       });
-      const extra = ['Aisha Rahman', 'Nurul Huda', 'Tan Jia Wen', 'Kavitha Raj', 'Lim Hui Min', 'Amira Yusof', 'Deepa Nair', 'Lina Wong', 'Siti Aminah'].map((name, i) => ({ name, photo: null, gain: false, me: false, hidden: false, value: kind === 'weight' ? [3.8, 3.1, 2.9, 2.2, 1.9, 1.4, 1.2, 0.8, 0.5][(i * 4 + +date.slice(5, 7)) % 9] : kind === 'day' ? [70, 60, 50, 40, 40, 30, 20, 10, 10][(i * 2 + +date.slice(8)) % 9] : days.length * [92, 84, 71, 66, 58, 49, 40, 33, 21][(i * 5 + +date.slice(5, 7)) % 9] }));
+      const extra = ['Aisha Rahman', 'Nurul Huda', 'Tan Jia Wen', 'Kavitha Raj', 'Lim Hui Min', 'Amira Yusof', 'Deepa Nair', 'Lina Wong', 'Siti Aminah'].map((name, i) => ({ name, photo: null, flag: ['MY', 'MY', 'SG', 'MY', 'SG', 'MY', 'GB', 'AU', 'MY'][i], gain: false, me: false, hidden: false, value: kind === 'weight' ? [3.8, 3.1, 2.9, 2.2, 1.9, 1.4, 1.2, 0.8, 0.5][(i * 4 + +date.slice(5, 7)) % 9] : kind === 'day' ? [70, 60, 50, 40, 40, 30, 20, 10, 10][(i * 2 + +date.slice(8)) % 9] : days.length * [92, 84, 71, 66, 58, 49, 40, 33, 21][(i * 5 + +date.slice(5, 7)) % 9] }));
       const all = [...mine, ...extra].filter(r => r.value > 0).sort((a, b) => a.hidden - b.hidden || b.value - a.value), open = all.filter(r => !r.hidden);
       return all.map(r => ({ ...r, place: r.hidden ? null : 1 + open.filter(o => o.value > r.value).length })).filter(r => me === 'coach' || r.me || (!r.hidden && r.place <= 10));
     },
