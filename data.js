@@ -107,23 +107,23 @@ function liveApi() {
       if (Notification.permission === 'denied') return 'blocked';
       return Notification.permission === 'granted' && await phoneSub() ? 'on' : 'off';
     },
-    async remindersOn(uid) {
+    async remindersOn(uid, coach) {
       if (await Notification.requestPermission() !== 'granted') throw new Error('Notifications are blocked. Allow them for this app in your phone settings.');
       const reg = await navigator.serviceWorker.register('sw.js'); await navigator.serviceWorker.ready;
       const { data, error } = await sb.functions.invoke('notify', { method: 'GET' });
       if (error) throw new Error("Couldn't turn on reminders. Try again in a minute.");
       const raw = atob(data.key.replace(/-/g, '+').replace(/_/g, '/')), sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(raw, c => c.charCodeAt(0)) });
       const j = sub.toJSON();
-      try { ok(await sb.from('push_subs').upsert({ endpoint: j.endpoint, user_id: uid, p256dh: j.keys.p256dh, auth: j.keys.auth }, { onConflict: 'endpoint' })); }
+      try { ok(await sb.from('push_subs').upsert({ endpoint: j.endpoint, user_id: uid, p256dh: j.keys.p256dh, auth: j.keys.auth, coach: !!coach }, { onConflict: 'endpoint' })); }
       catch (e) { await sub.unsubscribe(); throw e; }
       await sb.functions.invoke('notify', { body: { hello: j.endpoint } });
     },
     async board(kind, date, team) { return ok(await sb.rpc('board', { p_kind: kind, p_date: date, p_team: team })).map(r => ({ ...r, place: num(r.place), value: num(r.value) })); },
-    // Meal, water and steps reminders can each be switched off. Pass { meals: false } to change one
+    // Each kind can be switched off. Pass { meals: false } to change one. weighs is only for coaches
     async bellParts(set) {
-      const sub = await phoneSub(); if (!sub) return { meals: true, water: true, steps: true };
+      const sub = await phoneSub(); if (!sub) return { meals: true, water: true, steps: true, weighs: true };
       const q = sb.from('push_subs');
-      return ok(await (set ? q.update(set).eq('endpoint', sub.endpoint).select('meals, water, steps') : q.select('meals, water, steps').eq('endpoint', sub.endpoint)))[0] ?? { meals: true, water: true, steps: true };
+      return ok(await (set ? q.update(set).eq('endpoint', sub.endpoint).select('meals, water, steps, weighs') : q.select('meals, water, steps, weighs').eq('endpoint', sub.endpoint)))[0] ?? { meals: true, water: true, steps: true, weighs: true };
     },
     async remindersOff() {
       const sub = await phoneSub(); if (!sub) return;
@@ -312,7 +312,7 @@ function demoApi() {
     async profile(id) { return copy(db.profiles.find(p => p.id === id) || null); },
     async saveProfile(row) { const p = db.profiles.find(x => x.id === row.id); p ? Object.assign(p, row) : db.profiles.push(row); keep(); },
     async list(t, { uid, since } = {}) { return copy(db[t].filter(r => mayOpen(r.user_id) && (!uid || r.user_id === uid) && (!since || r.date >= since))); },
-    async reminders() { return get('coach-app-demo-bell') ? 'on' : 'off'; }, async remindersOn() { put('coach-app-demo-bell', '1'); }, async bellParts(set) { for (const k in set) put(`coach-app-demo-no-${k}`, set[k] ? null : '1'); return { meals: !get('coach-app-demo-no-meals'), water: !get('coach-app-demo-no-water'), steps: !get('coach-app-demo-no-steps') }; }, async remindersOff() { put('coach-app-demo-bell', null); }, async tellPlan() { return null; },
+    async reminders() { return get('coach-app-demo-bell') ? 'on' : 'off'; }, async remindersOn() { put('coach-app-demo-bell', '1'); }, async bellParts(set) { for (const k in set) put(`coach-app-demo-no-${k}`, set[k] ? null : '1'); return { meals: !get('coach-app-demo-no-meals'), water: !get('coach-app-demo-no-water'), steps: !get('coach-app-demo-no-steps'), weighs: !get('coach-app-demo-no-weighs') }; }, async remindersOff() { put('coach-app-demo-bell', null); }, async tellPlan() { return null; },
     async save(t, row) { if (t === 'plans') row = { ...row, updated_at: new Date().toISOString() }; const r = db[t].find(x => same[t].every(k => x[k] === row[k])); r ? Object.assign(r, copy(row)) : db[t].push(copy(row)); keep(); },
     async remove(t, m) { db[t] = db[t].filter(r => !Object.entries(m).every(([k, v]) => r[k] === v)); keep(); },
     async deleteClient(id) { for (const k in db) db[k] = db[k].filter(r => (k === 'profiles' ? r.id : r.user_id) !== id); keep(); return true; },

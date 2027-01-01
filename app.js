@@ -1,4 +1,4 @@
-import { DEMO, AREAS, SLOTS, api, newId, parse, today, addDays, diffDays, weekNo, num, by, sum, avg7, bodyChange, cleanItems, mealTotals, shrink, faceShot, dayPoints, streak, POINTS, STEPS_GOAL, WATER_GOAL } from './data.js?v=13';
+import { DEMO, AREAS, SLOTS, api, newId, parse, today, addDays, diffDays, weekNo, num, by, sum, avg7, bodyChange, cleanItems, mealTotals, shrink, faceShot, dayPoints, streak, POINTS, STEPS_GOAL, WATER_GOAL } from './data.js?v=14';
 import { mountBody } from './body3d.js?v=5';
 import { parseWorkout, parseMeals } from './plan.js?v=1';
 import { unitOf, inches, toInches, oddOne } from './tape.js?v=1';
@@ -253,20 +253,26 @@ function waterCard(d, date) {
 }
 
 // ------------------------------------------------------------ reminders
-async function bell(d) {
-  const box = $('#bell'), st = await api.reminders().catch(() => 'none'), parts = st === 'on' && await api.bellParts().catch(() => ({ meals: true, water: true, steps: true }));
+async function bell(d) { // on the coach's client list d is {}
+  const box = $('#bell'), st = await api.reminders().catch(() => 'none'), parts = st === 'on' && await api.bellParts().catch(() => ({ meals: true, water: true, steps: true, weighs: true }));
   if (!box.isConnected || st === 'none') return;
-  const say = {
+  const c = S.coach, home = 'Tap Share, then Add to Home Screen. Open the app from that icon and turn on ' + (c ? 'notifications' : 'reminders') + ' there.';
+  const say = c ? {
+    off: ['Get notified when clients log', 'Your phone tells you when one of your clients logs something, and when someone new joins.', '<button class="btn dark" id="bell-on">Turn on</button>'],
+    on: ['Client notifications are on', 'You also hear when someone new joins.', '<button class="link" id="bell-off">Turn off</button>'],
+    home: ['Get notified on your iPhone', home, ''],
+    blocked: ['Notifications are blocked', 'Allow notifications for this app in your phone settings, then come back.', ''],
+  }[st] : {
     off: ['Turn on reminders', 'Weigh-in at 7 am, meals and water through the day, measurements on Sunday, and a note when your plan changes.', '<button class="btn dark" id="bell-on">Turn on</button>'],
     on: ['Reminders are on', 'Weigh-in at 7 am and measurements on Sunday at 8 am. Anything you have already logged is skipped.', '<button class="link" id="bell-off">Turn off</button>'],
-    home: ['Get reminders on your iPhone', 'Tap Share, then Add to Home Screen. Open the app from that icon and turn on reminders there.', ''],
+    home: ['Get reminders on your iPhone', home, ''],
     blocked: ['Reminders are blocked', 'Allow notifications for this app in your phone settings, then come back.', ''],
   }[st];
-  box.className = 'tape-card'; box.hidden = false;
-  box.innerHTML = `<div><h2>${say[0]}</h2><p class="quiet">${say[1]}</p></div>${say[2]}${st === 'on' ? [['meals', 'Meal reminders', 'Breakfast 8:30 am, lunch 12 noon, shake or snack 5 pm, dinner 7:30 pm'], ['water', 'Water reminders', '11 am, 2 pm, 6 pm and 8 pm, only if you are behind'], ['steps', 'Steps reminder', '9 pm, if you have not keyed them in']].map(([k, l, s]) => `<label class="check"><input type="checkbox" data-bell="${k}" ${parts[k] ? 'checked' : ''}><span><b>${l}</b><small>${s}</small></span></label>`).join('') : ''}`;
-  for (const c of $$('[data-bell]', box)) c.onchange = async () => { const k = c.dataset.bell, on = c.checked; c.disabled = true; try { await api.bellParts({ [k]: on }); toast(`${{ meals: 'Meal', water: 'Water', steps: 'Steps' }[k]} reminders are ${on ? 'on' : 'off'}`); } catch (err) { console.error(err); c.checked = !on; toast("Couldn't change that. Try again.", true); } c.disabled = false; };
-  if ($('#bell-on')) $('#bell-on').onclick = () => busy($('#bell-on'), async () => { await api.remindersOn(d.u); toast(DEMO ? 'Demo only: real reminders start when the app is live' : 'Reminders are on'); bell(d); });
-  if ($('#bell-off')) $('#bell-off').onclick = () => busy($('#bell-off'), async () => { await api.remindersOff(); toast('Reminders are off'); bell(d); });
+  box.className = 'tape-card'; box.hidden = false; if (c && st === 'on') box.parentNode.append(box); // settled: below the list
+  box.innerHTML = `<div><h2>${say[0]}</h2><p class="quiet">${say[1]}</p></div>${say[2]}${st === 'on' ? (c ? [['weighs', 'Weigh-ins and measurements', ''], ['meals', 'Meals', ''], ['water', 'Water', 'Only the first glass of the day'], ['steps', 'Steps', '']] : [['meals', 'Meal reminders', 'Breakfast 8:30 am, lunch 12 noon, shake or snack 5 pm, dinner 7:30 pm'], ['water', 'Water reminders', '11 am, 2 pm, 6 pm and 8 pm, only if you are behind'], ['steps', 'Steps reminder', '9 pm, if you have not keyed them in']]).map(([k, l, s]) => `<label class="check"><input type="checkbox" data-bell="${k}" ${parts[k] ? 'checked' : ''}><span><b>${l}</b>${s ? `<small>${s}</small>` : ''}</span></label>`).join('') : ''}`;
+  for (const x of $$('[data-bell]', box)) x.onchange = async () => { const k = x.dataset.bell, on = x.checked; x.disabled = true; try { await api.bellParts({ [k]: on }); toast(`${{ meals: 'Meal', water: 'Water', steps: 'Steps', weighs: 'Weigh-in' }[k]} ${c ? 'notifications' : 'reminders'} are ${on ? 'on' : 'off'}`); } catch (err) { console.error(err); x.checked = !on; toast("Couldn't change that. Try again.", true); } x.disabled = false; };
+  if ($('#bell-on')) $('#bell-on').onclick = () => busy($('#bell-on'), async () => { await api.remindersOn(d.u || S.user.id, c); toast(DEMO ? `Demo only: real ${c ? 'notifications' : 'reminders'} start when the app is live` : c ? 'Notifications are on' : 'Reminders are on'); bell(d); });
+  if ($('#bell-off')) $('#bell-off').onclick = () => busy($('#bell-off'), async () => { await api.remindersOff(); toast(c ? 'Notifications are off' : 'Reminders are off'); bell(d); });
 }
 
 // ------------------------------------------------------------ plans
@@ -606,10 +612,11 @@ async function clients(live) {
   app.innerHTML = `<header class="hero race">${LANES}<div class="who"><button class="mebtn" id="my-card" aria-label="My name and picture">${face({ name: S.me.coach_name || 'Coach', photo: S.me.coach_photo })}<span><b>${esc(coachName(S.me.coach_name))}</b>${S.founder ? '<small>Founder</small>' : ''}</span></button><button class="link" id="out">Sign out</button></div><h1>${rows.length} client${rows.length === 1 ? '' : 's'}</h1><p>${!rows.length ? 'Share your invite link to add the first one.' : quiet ? `${quiet} ${quiet === 1 ? 'has' : 'have'} no meals logged today, shown first.` : 'Everyone has logged a meal today.'}</p>
       <div class="coachbar"><button class="btn gold" id="invite">Invite clients</button><button class="btn line" id="to-ranks">${ICON.crown}Leaderboard</button>${S.founder ? '<button class="btn line" id="to-team">Coaches</button>' : ''}</div></header>
     ${lost && S.show !== 'none' ? `<button class="news" id="see-lost"><b>${lost} ${lost === 1 ? 'person has' : 'people have'} no coach yet</b><span>See who</span></button>` : ''}
+    <section id="bell" hidden></section>
     ${S.founder ? `<section class="pick"><label for="whose">Show</label><select id="whose">${opts.map(([k, l]) => `<option value="${esc(k)}" ${k === S.show ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></section>` : ''}
     <section class="list">${rows.map(r => `<button data-client="${esc(r.p.id)}">${face({ name: r.p.full_name || r.p.email || '?', photo: r.p.photo, flag: r.p.flag })}<span class="what"><b>${esc(r.p.full_name || r.p.email)}</b>${S.show === 'all' ? `<small class="by">${r.p.coach_id ? esc(coachName(nameOf(r.p.coach_id))) : 'No coach yet'}</small>` : ''}<small>${!r.p.start_date ? 'Signed up, not set up yet' : `${r.m.length ? `${r.m.length} meals, ${int(sum(r.m, 'kcal'))} kcal · ${macros(totals(r.m))}` : 'No meals today'} · ${r.ml ? `${litres(r.ml)} water` : 'no water'} · ${r.steps[0] ? `${int(r.steps[0])} steps` : r.steps[1] ? `${int(r.steps[1])} steps yesterday` : 'no steps'} · ${r.weighed ? 'weighed in' : 'no weigh-in'}`}</small></span>
       <span class="nums"><b>${r.kg === null ? '–' : `${r.kg >= 0 ? '−' : '+'}${f1(Math.abs(r.kg))} kg`}</b><small>${r.inches === null ? '' : `${r.inches >= 0 ? '−' : '+'}${f1(Math.abs(r.inches))} in`}</small></span></button>`).join('') || '<p class="quiet">No clients here yet.</p>'}</section>`;
-  wireTop({}); $('#my-card').onclick = () => coachSheet({ id: S.me.coach_id, name: S.me.coach_name, photo: S.me.coach_photo, code: S.me.coach_code }); $('#invite').onclick = () => inviteSheet(S.me.coach_name, S.me.coach_code);
+  bell({}); wireTop({}); $('#my-card').onclick = () => coachSheet({ id: S.me.coach_id, name: S.me.coach_name, photo: S.me.coach_photo, code: S.me.coach_code }); $('#invite').onclick = () => inviteSheet(S.me.coach_name, S.me.coach_code);
   if ($('#to-team')) $('#to-team').onclick = () => go('team'); if ($('#see-lost')) $('#see-lost').onclick = () => { S.show = 'none'; go('today'); }; if ($('#whose')) $('#whose').onchange = e => { S.show = e.target.value; render(); }; $('#to-ranks').onclick = () => go('ranks', { board: 'month', bdate: today() });
   $$('[data-client]').forEach(b => { b.onclick = () => go('today', { client: b.dataset.client, date: today() }); });
 }
@@ -762,18 +769,22 @@ function setup() {
   }); };
 }
 
-// Tapping a notification opens the right page
+// Tapping a notification opens the right page, or for a coach the right client
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 function open(view) { if (view === 'workout') Object.assign(S, { view: 'plan', kind: 'workout' }); else if (view === 'plan') Object.assign(S, { view, kind: 'meal' }); else if (view === 'today') Object.assign(S, { view, date: today() }); }
 if (!DEMO && 'serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch(console.error);
-  navigator.serviceWorker.addEventListener('message', e => { if (S.user && !S.coach) { open(e.data?.view); sheet.close(); render(); } });
+  navigator.serviceWorker.addEventListener('message', e => { if (S.user && S.coach) { if (UUID.test(e.data?.client)) { sheet.close(); go('today', { client: e.data.client, date: today() }); } } else if (S.user) { open(e.data?.view); sheet.close(); render(); } });
 }
 async function enter(user) {
   Object.assign(S, { user, coach: false, profile: null, client: null, me: {}, founder: false, show: 'mine', wide: false, view: 'today', date: today(), days: 10, kind: 'meal', board: 'month', bdate: today(), prev: null, rankText: '' });
-  if (user && !S.coach) open(location.hash.slice(1));
   if (!user) return;
-  if (invited()) { try { await api.joinCoach(invited()); keepInvite(''); } catch (e) { console.error(e); } } // no effect for anyone who already has a coach
-  [S.me, S.profile] = await Promise.all([api.whoAmI(), api.profile(user.id)]); S.founder = S.me.role === 'founder'; S.coach = S.me.role !== 'client';
+  [S.me, S.profile] = await Promise.all([api.whoAmI(), api.profile(user.id)]); 
+  // Came through an invite link and has no coach yet. Anyone who already has one stays where they are
+  if (invited()) { try { if (S.me.role === 'client' && !S.me.coach_id) { await api.joinCoach(invited()); S.me = await api.whoAmI(); } keepInvite(''); } catch (e) { console.error(e); } }
+  S.founder = S.me.role === 'founder'; S.coach = S.me.role !== 'client';
+  const to = location.hash.slice(1), one = to.replace('client=', ''); if (!S.coach) open(to); else if (UUID.test(one)) S.client = one;
+  if (to.startsWith('client=')) history.replaceState(null, '', location.pathname + location.search);
 }
 api.onAuth(async u => { if ((u?.id || null) === (S.user?.id || null)) return; try { await enter(u); } catch (e) { toast(e.message, true); } scrollTo(0, 0); render(); });
 // Left open overnight: move on to the new day when they come back
