@@ -91,9 +91,14 @@ async function render() {
 }
 
 // An invite link ends in ?amira. Remembered until they have signed in, because signing in can reload the page
-const INVITE = 'tl-invite', keepInvite = v => { try { v ? localStorage.setItem(INVITE, v) : localStorage.removeItem(INVITE); } catch { /* private mode */ } };
+// It is also kept in a cookie: an iPhone home screen icon starts with empty storage, but Safari's cookies are copied into it
+const INVITE = 'tl-invite', cookieInvite = () => document.cookie.match(/(?:^|; )tl-invite=([a-z0-9]{2,20})(?:;|$)/)?.[1] || '';
+const keepInvite = v => {
+  document.cookie = `${INVITE}=${v}; path=${location.pathname.replace(/[^/]*$/, '')}; max-age=${v ? 604800 : 0}; SameSite=Lax; Secure`;
+  try { v ? localStorage.setItem(INVITE, v) : localStorage.removeItem(INVITE); } catch { /* private mode */ }
+};
 { const q = location.search.slice(1).split('&')[0].toLowerCase(); if (/^[a-z0-9]{2,20}$/.test(q)) keepInvite(q); }
-const invited = () => { try { return localStorage.getItem(INVITE) || ''; } catch { return ''; } };
+const invited = () => { try { return localStorage.getItem(INVITE) || cookieInvite(); } catch { return cookieInvite(); } };
 const inviteLink = code => `${DEMO ? 'https://coachwin.github.io/progress/' : location.origin + location.pathname}?${code}`;
 const coachName = n => (/^coach\b/i.test(n || '') ? n : `Coach ${n || ''}`.trim());
 const initials = n => String(n).trim().split(/\s+/).map(x => [...x][0]).slice(0, 2).join('').toUpperCase();
