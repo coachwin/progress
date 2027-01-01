@@ -94,7 +94,7 @@ function liveApi() {
     async me() { return who((await sb.auth.getSession()).data.session?.user); },
     // setTimeout: Supabase can lock up if it is called again inside this callback
     onAuth(cb) { sb.auth.onAuthStateChange((_e, s) => setTimeout(() => cb(who(s?.user)), 0)); },
-    async sendCode(email) { ok(await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname } })); },
+    async sendCode(email, invite) { ok(await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin + location.pathname, ...(invite && { data: { invite } }) } })); },
     async verify(email, token) { ok(await sb.auth.verifyOtp({ email, token, type: 'email' })); },
     async signOut() {
       const sub = await phoneSub().catch(() => null); // this phone stops getting the last person's reminders
@@ -118,7 +118,7 @@ function liveApi() {
       catch (e) { await sub.unsubscribe(); throw e; }
       await sb.functions.invoke('notify', { body: { hello: j.endpoint } });
     },
-    async board(kind, date) { return ok(await sb.rpc('board', { p_kind: kind, p_date: date })).map(r => ({ ...r, place: num(r.place), value: num(r.value) })); },
+    async board(kind, date, team) { return ok(await sb.rpc('board', { p_kind: kind, p_date: date, p_team: team })).map(r => ({ ...r, place: num(r.place), value: num(r.value) })); },
     // Meal, water and steps reminders can each be switched off. Pass { meals: false } to change one
     async bellParts(set) {
       const sub = await phoneSub(); if (!sub) return { meals: true, water: true, steps: true };
@@ -133,7 +133,15 @@ function liveApi() {
       const { data, error } = await sb.functions.invoke('notify', { body: { user, plan } });
       return error ? null : data.sent;
     },
-    async isCoach() { return !!ok(await sb.rpc('is_coach')); },
+    // { role: 'founder' | 'coach' | 'client', coach_id, coach_name, coach_photo, coach_code }: their coach, or themselves for a coach
+    async whoAmI() { return ok(await sb.rpc('who_am_i'))[0]; },
+    async invite(code) { return ok(await sb.rpc('invite', { p_code: code }))[0] || null; },
+    async joinCoach(code) { ok(await sb.rpc('join_coach', { p_code: code })); },
+    async team() { return ok(await sb.rpc('team')).map(c => ({ ...c, clients: num(c.clients) })); },
+    async addCoach(c) { ok(await sb.rpc('add_coach', { p_email: c.email, p_name: c.name, p_code: c.code })); },
+    async saveCoach(c) { ok(await sb.rpc('save_coach', { p_id: c.id, p_name: c.name, p_photo: c.photo, p_code: c.code })); },
+    async removeCoach(id) { ok(await sb.rpc('remove_coach', { p_id: id })); },
+    async moveClient(user, coach) { ok(await sb.rpc('move_client', { p_user: user, p_coach: coach })); },
     async profiles() { return ok(await sb.from('profiles').select('*').order('full_name')); },
     async profile(id) { return ok(await sb.from('profiles').select('*').eq('id', id).maybeSingle()); },
     async saveProfile(row) { ok(await sb.from('profiles').upsert(row, { onConflict: 'id' })); },
@@ -158,14 +166,15 @@ function liveApi() {
       return path;
     },
     async dropPhoto(path) { await sb.storage.from(B).remove([path]); },
-    // Their account and everything logged, then their meal photos. False when some photos are left behind
+    // Their meal photos, then their account and everything logged. In this order because a coach can't reach the photos once the client is gone
     async deleteClient(id) {
       const more = async () => ok(await sb.storage.from(B).list(id, { limit: 1000 })).map(f => `${id}/${f.name}`);
-      let left = await more();
-      ok(await sb.rpc('delete_client', { p_user: id }));
+      let left = ['?'];
       try {
+        left = await more();
         for (let i = 0; left.length && i < 20; i++) { ok(await sb.storage.from(B).remove(left)); left = await more(); }
       } catch (e) { console.error(e); }
+      ok(await sb.rpc('delete_client', { p_user: id }));
       return !left.length;
     },
     async photoUrls(paths) {
@@ -222,7 +231,7 @@ When you can hit the top reps for all sets, go up 1 kg.
 Any sharp pain or dizziness, stop and text me.`;
 
 function demoApi() {
-  const KEY = 'coach-app-demo-10', ME = 'coach-app-demo-me';
+  const KEY = 'coach-app-demo-11', ME = 'coach-app-demo-me';
   const get = k => { try { return localStorage.getItem(k); } catch { return null; } };
   const put = (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); return true; } catch { return false; } };
   const F = { // sample foods: name, portion, kcal, protein, carbs, fat, fibre, healthy fat
@@ -244,7 +253,8 @@ function demoApi() {
   }
   function seed() {
     const t = today(), d = { profiles: [], weights: [], measurements: [], meals: [], targets: [], plans: [], plan_seen: [], water: [], picks: [], steps: [], board_prefs: [] };
-    d.profiles.push({ id: 'coach', email: 'coach@demo.test', full_name: 'Coach', start_date: null });
+    d.coaches = [{ id: 'c-win', user_id: 'coach', name: 'Coach Win', code: 'win', founder: true }, { id: 'c-amira', user_id: 'amira', name: 'Amira', code: 'amira', founder: false }, { id: 'c-jason', user_id: null, name: 'Jason', code: 'jason', founder: false }].map((c, i) => ({ ...c, email: `${c.code}@demo.test`, photo: i < 2 ? demoFace(i * 3) : null }));
+    d.profiles.push({ id: 'coach', email: 'win@demo.test', full_name: 'Coach', start_date: null }, { id: 'amira', email: 'amira@demo.test', full_name: null, start_date: null });
     const people = [
       ['farah', 'Farah', 55, 74.6, 0.088, { chest: 39.4, waist: 34.2, hip: 42.1, arm: 13.1, thigh: 25 }, { chest: 0.22, waist: 0.46, hip: 0.33, arm: 0.12, thigh: 0.2 }, 1450, 105, 0],
       ['meiling', 'Mei Ling', 27, 66.2, 0.07, { chest: 36.8, waist: 31, hip: 39.2, arm: 11.6, thigh: 22.8 }, { chest: 0.2, waist: 0.4, hip: 0.35, arm: 0.1, thigh: 0.2 }, 1350, 95, 1],
@@ -254,10 +264,10 @@ function demoApi() {
     ];
     for (const [id, full_name, days, kg0, rate, tape, drop, kcal, protein_g, late, sex = 'female', goal = 'lose'] of people) {
       const start = addDays(t, -days);
-      d.profiles.push({ id, email: `${id}@demo.test`, full_name, sex, ...(id === 'daniel' ? {} : { photo: demoFace(d.profiles.length), flag: id === 'meiling' ? 'SG' : 'MY', phone: id === 'meiling' ? '+6590000000' : '+60120000000' }), start_date: start, goal_weight: Math.round(kg0 * (goal === 'gain' ? 1.12 : 0.88)) });
+      d.profiles.push({ id, email: `${id}@demo.test`, full_name, sex, coach_id: id === 'daniel' ? null : id === 'priya' || id === 'sofia' ? 'c-amira' : 'c-win', ...(id === 'daniel' ? {} : { photo: demoFace(d.profiles.length), flag: id === 'meiling' ? 'SG' : 'MY', phone: id === 'meiling' ? '+6590000000' : '+60120000000' }), start_date: start, goal_weight: Math.round(kg0 * (goal === 'gain' ? 1.12 : 0.88)) });
       d.plans.push({ user_id: id, kind: 'meal', body: MEAL_PLAN, updated_at: new Date().toISOString() }, { user_id: id, kind: 'workout', body: WORKOUT, updated_at: new Date(Date.now() - 9 * 864e5).toISOString() });
       d.plan_seen.push({ user_id: id, kind: 'workout', version: d.plans[d.plans.length - 1].updated_at });
-      d.targets.push({ user_id: id, kcal, protein_g, carbs_g: 130, fibre_g: 25, good_fat_g: 25, water_ml: 4000, steps_goal: 8000, weight_board: true, goal, photo_reader: true, country: id === 'meiling' ? 'SG' : 'MY', avoid: id === 'priya' ? ['vegetarian'] : [] });
+      d.targets.push({ user_id: id, kcal, protein_g, carbs_g: 130, fibre_g: 25, good_fat_g: 25, water_ml: 4000, steps_goal: 8000, weight_board: true, goal, photo_reader: id !== 'priya' && id !== 'sofia', country: id === 'meiling' ? 'SG' : 'MY', avoid: id === 'priya' ? ['vegetarian'] : [] });
       for (let i = 0; i <= days - Math.max(1, late); i++) if (i % 8 !== 5) d.weights.push({ user_id: id, date: addDays(start, i), kg: Math.round((kg0 - i * rate + Math.sin(i * 1.7) * 0.3) * 10) / 10 });
       if (id !== 'farah') d.board_prefs.push({ user_id: id, points: true, weight: id !== 'priya' });
       for (let w = 1; w <= Math.floor(days / 7) + (late ? 1 : 0); w++) d.measurements.push({ user_id: id, week: w, date: addDays(start, (w - 1) * 7), ...Object.fromEntries(Object.keys(tape).map(k => [k, Math.round((tape[k] - drop[k] * (w - 1)) * 10) / 10])) });
@@ -279,35 +289,45 @@ function demoApi() {
   let db; try { db = JSON.parse(get(KEY)); } catch { /* start again below */ }
   if (!db?.meals) db = seed();
   const keep = () => put(KEY, JSON.stringify(db));
-  const users = [{ id: 'farah', name: 'Client: Farah' }, { id: 'daniel', name: 'Client: Daniel' }, { id: 'coach', name: 'Coach: you' }];
+  const users = [{ id: 'farah', name: 'Client: Farah' }, { id: 'daniel', name: 'Client: Daniel' }, { id: 'amira', name: 'Coach: Amira' }, { id: 'coach', name: 'Founder: you' }];
   let me = get(ME); const subs = [];
   const copy = x => JSON.parse(JSON.stringify(x));
   const go = id => { me = id; put(ME, id); subs.forEach(f => f(id && { id, email: '' })); };
   const same = { weights: ['user_id', 'date'], measurements: ['user_id', 'week'], meals: ['id'], targets: ['user_id'], plans: ['user_id', 'kind'], plan_seen: ['user_id', 'kind'], water: ['user_id', 'date'], picks: ['user_id', 'product'], steps: ['user_id', 'date'], board_prefs: ['user_id'] };
+  const mine = () => db.coaches.find(c => c.user_id === me), boss = () => !!mine()?.founder, ofCoach = id => db.coaches.find(c => c.id === db.profiles.find(p => p.id === id)?.coach_id);
+  const mayOpen = id => id === me || boss() || (!!mine() && ofCoach(id)?.id === mine().id);
+  const free = (code, id) => { if (db.coaches.some(c => c.code === code && c.id !== id)) throw new Error('Another coach has this link name. Pick a different one.'); };
   return {
     users, enter: go, reset() { db = seed(); keep(); },
     async me() { return me ? { id: me, email: '' } : null; }, onAuth(f) { subs.push(f); }, async signOut() { go(null); },
-    async isCoach() { return me === 'coach'; },
-    async profiles() { return copy(db.profiles); },
+    async whoAmI() { const c = mine() || ofCoach(me); return { role: boss() ? 'founder' : mine() ? 'coach' : 'client', coach_id: c?.id || null, coach_name: c?.name || null, coach_photo: c?.photo || null, coach_code: mine()?.code || null }; },
+    async invite(code) { return copy(db.coaches.find(c => c.code === code) || null); },
+    async joinCoach(code) { const p = db.profiles.find(x => x.id === me), c = db.coaches.find(x => x.code === code); if (p && !p.coach_id && !mine() && c) { p.coach_id = c.id; keep(); } },
+    async team() { return boss() ? copy(db.coaches.map(c => ({ ...c, clients: db.profiles.filter(p => p.coach_id === c.id).length }))) : []; },
+    async addCoach(c) { free(c.code); if (db.coaches.some(x => x.email === c.email)) throw new Error('This coach is already added.'); db.coaches.push({ id: newId(), user_id: null, founder: false, photo: null, ...c }); keep(); },
+    async saveCoach(c) { free(c.code, c.id); Object.assign(db.coaches.find(x => x.id === c.id), copy(c)); keep(); },
+    async removeCoach(id) { db.profiles.forEach(p => { if (p.coach_id === id) p.coach_id = mine().id; }); db.coaches = db.coaches.filter(c => c.id !== id); keep(); },
+    async moveClient(user, coach) { db.profiles.find(p => p.id === user).coach_id = coach; keep(); },
+    async profiles() { return copy(db.profiles.filter(p => mayOpen(p.id))); },
     async profile(id) { return copy(db.profiles.find(p => p.id === id) || null); },
     async saveProfile(row) { const p = db.profiles.find(x => x.id === row.id); p ? Object.assign(p, row) : db.profiles.push(row); keep(); },
-    async list(t, { uid, since } = {}) { return copy(db[t].filter(r => (!uid || r.user_id === uid) && (!since || r.date >= since))); },
+    async list(t, { uid, since } = {}) { return copy(db[t].filter(r => mayOpen(r.user_id) && (!uid || r.user_id === uid) && (!since || r.date >= since))); },
     async reminders() { return get('coach-app-demo-bell') ? 'on' : 'off'; }, async remindersOn() { put('coach-app-demo-bell', '1'); }, async bellParts(set) { for (const k in set) put(`coach-app-demo-no-${k}`, set[k] ? null : '1'); return { meals: !get('coach-app-demo-no-meals'), water: !get('coach-app-demo-no-water'), steps: !get('coach-app-demo-no-steps') }; }, async remindersOff() { put('coach-app-demo-bell', null); }, async tellPlan() { return null; },
     async save(t, row) { if (t === 'plans') row = { ...row, updated_at: new Date().toISOString() }; const r = db[t].find(x => same[t].every(k => x[k] === row[k])); r ? Object.assign(r, copy(row)) : db[t].push(copy(row)); keep(); },
     async remove(t, m) { db[t] = db[t].filter(r => !Object.entries(m).every(([k, v]) => r[k] === v)); keep(); },
     async deleteClient(id) { for (const k in db) db[k] = db[k].filter(r => (k === 'profiles' ? r.id : r.user_id) !== id); keep(); return true; },
     // The demo's own people, plus sample ones so the board looks full
-    async board(kind, date) {
+    async board(kind, date, team) {
       const t = today(), first = `${date.slice(0, 7)}-01`, days = kind === 'day' ? [date] : [...Array(31)].map((_, i) => addDays(first, i)).filter(x => x.slice(0, 7) === date.slice(0, 7) && x <= t);
-      const mine = db.targets.map(g => {
+      const own = db.targets.map(g => {
         const of = k => db[k].filter(r => r.user_id === g.user_id), n = db.board_prefs.find(x => x.user_id === g.user_id), all = { target: g, ...Object.fromEntries(['weights', 'meals', 'water', 'steps', 'measurements'].map(k => [k, of(k)])) };
         const w = by(all.weights.filter(x => days.includes(x.date)), 'date').map(x => x.kg), a = mean(w.slice(0, 3)), b = mean(w.slice(-3));
         const who = db.profiles.find(p => p.id === g.user_id), up = g.goal === 'gain';
-        return { name: who.full_name, photo: who.photo || null, flag: who.flag || null, gain: up, me: g.user_id === me, hidden: !(kind === 'weight' ? n?.weight ?? false : n?.points ?? true), value: kind === 'weight' ? (w.length >= 4 && g.weight_board !== false ? Math.min(5, Math.round((up ? b - a : a - b) / a * 1000) / 10) : 0) : days.reduce((s, x) => s + dayPoints(all, x).total, 0) };
+        return { uid: who.id, cid: who.coach_id, coach: ofCoach(who.id)?.name || null, name: who.full_name, photo: who.photo || null, flag: who.flag || null, gain: up, me: g.user_id === me, hidden: !(kind === 'weight' ? n?.weight ?? false : n?.points ?? true), value: kind === 'weight' ? (w.length >= 4 && g.weight_board !== false ? Math.min(5, Math.round((up ? b - a : a - b) / a * 1000) / 10) : 0) : days.reduce((s, x) => s + dayPoints(all, x).total, 0) };
       });
-      const extra = ['Aisha Rahman', 'Nurul Huda', 'Tan Jia Wen', 'Kavitha Raj', 'Lim Hui Min', 'Amira Yusof', 'Deepa Nair', 'Lina Wong', 'Siti Aminah'].map((name, i) => ({ name, photo: null, flag: ['MY', 'MY', 'SG', 'MY', 'SG', 'MY', 'GB', 'AU', 'MY'][i], gain: false, me: false, hidden: false, value: kind === 'weight' ? [3.8, 3.1, 2.9, 2.2, 1.9, 1.4, 1.2, 0.8, 0.5][(i * 4 + +date.slice(5, 7)) % 9] : kind === 'day' ? [70, 60, 50, 40, 40, 30, 20, 10, 10][(i * 2 + +date.slice(8)) % 9] : days.length * [92, 84, 71, 66, 58, 49, 40, 33, 21][(i * 5 + +date.slice(5, 7)) % 9] }));
-      const all = [...mine, ...extra].filter(r => r.value > 0).sort((a, b) => a.hidden - b.hidden || b.value - a.value), open = all.filter(r => !r.hidden);
-      return all.map(r => ({ ...r, place: r.hidden ? null : 1 + open.filter(o => o.value > r.value).length })).filter(r => me === 'coach' || r.me || (!r.hidden && r.place <= 10));
+      const extra = ['Aisha Rahman', 'Nurul Huda', 'Tan Jia Wen', 'Kavitha Raj', 'Lim Hui Min', 'Amira Yusof', 'Deepa Nair', 'Lina Wong', 'Siti Aminah'].map((name, i) => ({ name, photo: null, cid: ['c-win', 'c-amira', 'c-jason'][i % 3], coach: ['Coach Win', 'Amira', 'Jason'][i % 3], flag: ['MY', 'MY', 'SG', 'MY', 'SG', 'MY', 'GB', 'AU', 'MY'][i], gain: false, me: false, hidden: false, value: kind === 'weight' ? [3.8, 3.1, 2.9, 2.2, 1.9, 1.4, 1.2, 0.8, 0.5][(i * 4 + +date.slice(5, 7)) % 9] : kind === 'day' ? [70, 60, 50, 40, 40, 30, 20, 10, 10][(i * 2 + +date.slice(8)) % 9] : days.length * [92, 84, 71, 66, 58, 49, 40, 33, 21][(i * 5 + +date.slice(5, 7)) % 9] }));
+      const my = (db.coaches.find(c => c.user_id === me) || ofCoach(me))?.id, all = [...own, ...extra].filter(r => r.value > 0 && (team || r.cid === my)).sort((a, b) => a.hidden - b.hidden || b.value - a.value), open = all.filter(r => !r.hidden);
+      return all.map(r => ({ ...r, place: r.hidden ? null : 1 + open.filter(o => o.value > r.value).length })).filter(r => boss() || r.me || (mine() && (!r.hidden || r.cid === my)) || (!r.hidden && r.place <= 10));
     },
     async savePhoto(_u, blob) { return dataUrl(await shrink(blob, 360, 0.7)); }, async dropPhoto() {},
     async photoUrls(paths) { return Object.fromEntries(paths.map(p => [p, p])); },

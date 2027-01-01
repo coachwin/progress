@@ -1,4 +1,4 @@
-import { DEMO, AREAS, SLOTS, api, newId, parse, today, addDays, diffDays, weekNo, num, by, sum, avg7, bodyChange, cleanItems, mealTotals, shrink, faceShot, dayPoints, streak, POINTS, STEPS_GOAL, WATER_GOAL } from './data.js?v=12';
+import { DEMO, AREAS, SLOTS, api, newId, parse, today, addDays, diffDays, weekNo, num, by, sum, avg7, bodyChange, cleanItems, mealTotals, shrink, faceShot, dayPoints, streak, POINTS, STEPS_GOAL, WATER_GOAL } from './data.js?v=13';
 import { mountBody } from './body3d.js?v=5';
 import { parseWorkout, parseMeals } from './plan.js?v=1';
 import { unitOf, inches, toInches, oddOne } from './tape.js?v=1';
@@ -31,7 +31,7 @@ const ICON = {
   camera: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.600"/></svg>',
 };
 
-const S = { user: null, coach: false, profile: null, view: 'today', date: today(), client: null, days: 10, mode: 'compare', kind: 'meal', board: 'month', bdate: today(), prev: null };
+const S = { user: null, coach: false, profile: null, view: 'today', date: today(), client: null, days: 10, mode: 'compare', kind: 'meal', board: 'month', bdate: today(), prev: null, me: {}, show: 'mine', wide: false };
 let tok = 0, body = null, toastT;
 
 function toast(msg, bad) {
@@ -55,6 +55,7 @@ function twoTap(btn, fn) {
   };
 }
 function openSheet(html) {
+  document.body.append($('#toast')); // keep the message box: it may be inside the sheet we are about to refill
   sheet.innerHTML = `<button class="x" id="sheet-close" aria-label="Close">×</button>${html}`;
   $('#sheet-close').onclick = () => sheet.close();
   if (!sheet.open) sheet.showModal();
@@ -73,7 +74,7 @@ async function render() {
   const nav = $('#nav');
   if (!S.user) { nav.hidden = true; return login(); }
   if (!S.coach && !(S.profile?.start_date && S.profile.photo && S.profile.phone)) { nav.hidden = true; return setup(); }
-  if (S.coach && !S.client) { nav.hidden = true; return (S.view === 'ranks' ? ranks(null, live) : clients(live)).catch(fail); }
+  if (S.coach && !S.client) { nav.hidden = true; return (S.view === 'ranks' ? ranks(null, live) : S.view === 'team' && S.founder ? team(live) : clients(live)).catch(fail); }
   nav.hidden = false; $('[data-view=ranks]', nav).hidden = S.coach;
   $$('button', nav).forEach(b => { b.dataset.view === S.view ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'); b.onclick = () => go(b.dataset.view, { date: today() }); });
   function fail(e) { console.error(e); if (live()) app.innerHTML = `<section><h1>Couldn't load this</h1><p>${esc(e.message)}</p><button class="btn" id="again">Try again</button></section>`, $('#again').onclick = render; }
@@ -89,15 +90,21 @@ async function render() {
   } catch (e) { fail(e); }
 }
 
+// An invite link ends in ?amira. Remembered until they have signed in, because signing in can reload the page
+const INVITE = 'tl-invite', keepInvite = v => { try { v ? localStorage.setItem(INVITE, v) : localStorage.removeItem(INVITE); } catch { /* private mode */ } };
+{ const q = location.search.slice(1).split('&')[0].toLowerCase(); if (/^[a-z0-9]{2,20}$/.test(q)) keepInvite(q); }
+const invited = () => { try { return localStorage.getItem(INVITE) || ''; } catch { return ''; } };
+const inviteLink = code => `${DEMO ? 'https://coachwin.github.io/progress/' : location.origin + location.pathname}?${code}`;
+const coachName = n => (/^coach\b/i.test(n || '') ? n : `Coach ${n || ''}`.trim());
 const initials = n => String(n).trim().split(/\s+/).map(x => [...x][0]).slice(0, 2).join('').toUpperCase();
 const face = r => `<span class="av"><span class="face">${/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(r.photo || '') ? `<img src="${r.photo}" alt="">` : esc(initials(r.name))}</span>${flagHtml(r.flag)}</span>`;
 const topRow = d => (S.coach
   ? `<div class="who"><button class="link" id="back">All clients</button><b>${esc(d.profile.full_name || d.profile.email)}</b><button class="link" id="settings">Targets</button></div>`
-  : `<div class="who"><button class="mebtn" id="me" aria-label="My picture and leaderboard settings">${face({ name: d.profile.full_name || 'Me', photo: d.profile.photo, flag: d.profile.flag })}<b>Hi ${esc((d.profile.full_name || '').split(' ')[0])}</b></button><button class="link" id="out">Sign out</button></div>`);
+  : `<div class="who"><button class="mebtn" id="me" aria-label="My picture and leaderboard settings">${face({ name: d.profile.full_name || 'Me', photo: d.profile.photo, flag: d.profile.flag })}<span><b>Hi ${esc((d.profile.full_name || '').split(' ')[0])}</b>${S.me.coach_name ? `<small>${esc(coachName(S.me.coach_name))}</small>` : ''}</span></button><button class="link" id="out">Sign out</button></div>`);
 function wireTop(d) {
   if ($('#back')) $('#back').onclick = () => go('today', { client: null });
   if ($('#me')) $('#me').onclick = () => busy($('#me'), () => meSheet(d));
-  if ($('#settings')) $('#settings').onclick = () => settings(d);
+  if ($('#settings')) $('#settings').onclick = () => busy($('#settings'), () => settings(d));
   if ($('#out')) $('#out').onclick = () => busy($('#out'), () => api.signOut());
 }
 
@@ -135,7 +142,7 @@ function pointsCard(d, date) {
   if (S.rankText) $('#my-rank').textContent = S.rankText;
 }
 async function myRank() {
-  const me = (await api.board('month', today()).catch(() => [])).find(r => r.me);
+  const me = (await api.board('month', today(), !S.me.coach_id).catch(() => [])).find(r => r.me);
   S.rankText = me?.place ? `Number ${me.place} this month, ${int(me.value)} points` : 'See the leaderboard';
   if ($('#my-rank')) $('#my-rank').textContent = S.rankText;
 }
@@ -172,7 +179,7 @@ async function dayView(d, live) {
     </div>
     <section class="points" id="points"></section>
     ${S.coach ? '' : ['meal', 'workout'].filter(d.isNew).map(k => `<button class="news" data-news="${k}"><b>Your ${k === 'meal' ? 'meal plan' : 'workout'} is updated</b><span>See it</span></button>`).join('')}
-    ${!S.coach && d.target.user_id && !d.prefs ? '<button class="news" id="nudge"><b>You\'re on the leaderboard. Add your picture</b><span>Set up</span></button>' : ''}
+    ${!S.coach && d.target.user_id && !d.prefs ? '<button class="news" id="nudge"><b>You\'re on the leaderboard. Choose what others see</b><span>Set up</span></button>' : ''}
     ${newPick ? '<button class="news" data-news="tips"><b>Your coach picked something for you</b><span>See it</span></button>' : ''}
     <div class="cols"><div>
     <section class="water" id="water-sec"><div class="wline"><h2>Water</h2><p id="w-text" aria-live="polite"></p></div><div class="wtrack"><i id="w-bar"></i></div>
@@ -349,19 +356,21 @@ function tipsView(d) {
 async function ranks(d, live) {
   const t = today(), loss = S.board === 'weight', daily = S.board === 'day', canLose = S.coach || d.target.weight_board !== false;
   if (loss && !canLose) { S.board = 'month'; return ranks(d, live); }
-  const [rows, mine] = await Promise.all([api.board(S.board, S.bdate), S.coach ? null : api.list('board_prefs', { uid: d.u }).then(r => r[0])]);
+  const split = !!S.me.coach_id, wide = S.wide || !split;
+  const [rows, mine] = await Promise.all([api.board(S.board, S.bdate, wide), S.coach ? null : api.list('board_prefs', { uid: d.u }).then(r => r[0])]);
   if (!live()) return;
   const thisOne = daily ? S.bdate === t : S.bdate.slice(0, 7) === t.slice(0, 7), when = daily ? dayName(S.bdate) : day(S.bdate, S.bdate.slice(0, 4) === t.slice(0, 4) ? { month: 'long' } : { month: 'short', year: 'numeric' });
   const open = rows.filter(r => !r.hidden), me = rows.find(r => r.me), pod = open.slice(0, 3), rest = open.slice(3), hid = rows.filter(r => r.hidden && !r.me);
   const val = r => (loss ? `${f1(r.value)}%` : int(r.value)), unit = r => (loss ? r.gain ? 'gained' : 'lost' : 'points'), top = open[0]?.value || 1, noTargets = !S.coach && !d.target.user_id;
-  const step = (r, i) => (r ? `<div class="pod p${i} ${r.me ? 'me' : ''}">${i === 1 ? `<span class="crown">${ICON.crown}</span>` : ''}${face(r)}<b>${esc(r.name)}${r.me ? ' (you)' : ''}</b><div class="block"><strong>${r.place}</strong><span>${val(r)} ${unit(r)}</span></div></div>` : `<div class="pod p${i} none"><div class="block"><strong>${i}</strong><span>Open</span></div></div>`);
-  const line = r => `<li class="${r.me ? 'me' : ''}"><b class="n">${r.place ?? '–'}</b>${face(r)}<span class="who2"><b>${esc(r.name)}${r.me ? ' (you)' : ''}</b><i style="width:${Math.min(100, r.value / top * 100)}%"></i></span><b class="v">${val(r)}${loss ? `<small>${unit(r)}</small>` : ''}</b></li>`;
+  const step = (r, i) => (r ? `<div class="pod p${i} ${r.me ? 'me' : ''}">${i === 1 ? `<span class="crown">${ICON.crown}</span>` : ''}${face(r)}<b>${esc(r.name)}${r.me ? ' (you)' : ''}</b>${wide && r.coach ? `<small class="by">${esc(coachName(r.coach))}</small>` : ''}<div class="block"><strong>${r.place}</strong><span>${val(r)} ${unit(r)}</span></div></div>` : `<div class="pod p${i} none"><div class="block"><strong>${i}</strong><span>Open</span></div></div>`);
+  const line = r => `<li class="${r.me ? 'me' : ''}"><b class="n">${r.place ?? '–'}</b>${face(r)}<span class="who2"><b>${esc(r.name)}${r.me ? ' (you)' : ''}</b>${wide && r.coach ? `<small>${esc(coachName(r.coach))}</small>` : ''}<i style="width:${Math.min(100, r.value / top * 100)}%"></i></span><b class="v">${val(r)}${loss ? `<small>${unit(r)}</small>` : ''}</b></li>`;
   const gap = me?.place > 1 && open.filter(r => r.value > me.value).pop();
   const say = noTargets ? 'Your coach needs to set your targets first, then this opens up.' : loss
     ? me ? me.place ? `You're number ${me.place}, ${me.gain ? 'up' : 'down'} ${f1(me.value)}%${thisOne ? ' this month' : ''}.` : `You're ${me.gain ? 'up' : 'down'} ${f1(me.value)}%${thisOne ? ' this month' : ''}, and only you can see it.` : 'Weigh in at least 4 times, over 7 days or more, to get a place here.'
     : me?.place === 1 ? `You're on top${thisOne ? '. Keep logging to stay there.' : '.'}` : gap ? `You're number ${me.place}. ${thisOne ? `${int(gap.value - me.value + POINTS.meal)} more points put you ahead of ${gap.name}.` : ''}` : me ? `You have ${int(me.value)} points, and only you can see them.` : daily && thisOne ? 'Nothing from you yet today. Log one thing to get on the board.' : 'No points from you here.';
   app.innerHTML = `<header class="hero gold">${LANES}${S.coach ? '<div class="who"><button class="link" id="back">All clients</button><b>Leaderboard</b><span></span></div>' : topRow(d)}
       <div class="seg" role="group" aria-label="Which leaderboard">${[['day', 'Daily'], ['month', 'Monthly'], ...(canLose ? [['weight', 'Weight']] : [])].map(([k, l]) => `<button data-board="${k}" aria-pressed="${k === S.board}">${l}</button>`).join('')}</div>
+      ${split ? `<div class="seg" role="group" aria-label="Whose clients">${[['', S.coach ? 'My clients' : esc(coachName(S.me.coach_name))], ['1', 'All of TERA']].map(([k, l]) => `<button data-wide="${k}" aria-pressed="${!!k === S.wide}">${l}</button>`).join('')}</div>` : ''}
       <div class="dates"><button id="b-prev" aria-label="Earlier">‹</button><h1>${when}</h1><button id="b-next" aria-label="Later" ${thisOne ? 'disabled' : ''}>›</button></div>
       ${open.length ? `<div class="podium">${step(pod[1], 2)}${step(pod[0], 1)}${step(pod[2], 3)}</div>` : `<p class="empty">${loss ? 'No results for this month yet.' : thisOne ? 'No one is on the board yet. The first to log takes the top.' : 'No one was on the board.'}</p>`}</header>
     ${S.coach ? '' : `<p class="myline">${esc(say)}</p>`}
@@ -373,6 +382,7 @@ async function ranks(d, live) {
       : `<dl>${[['Weigh in', POINTS.weigh], [`Each meal or shake, up to ${POINTS.meals} a day`, POINTS.meal], ['Reach your water goal', POINTS.water], ['Key in your steps', POINTS.steps], ['Reach your step goal', POINTS.stepsGoal], ['Weekly measurements', POINTS.tape]].map(([l, n]) => `<div><dt>${l}</dt><dd>+${n}</dd></div>`).join('')}</dl>`}
       ${mine ? '<button class="link" id="join">Change my picture or what others see</button>' : ''}</section>`;
   wireTop(d); if (S.coach) $('#back').onclick = () => go('today', { client: null });
+  $$('[data-wide]').forEach(b => { b.onclick = () => go('ranks', { wide: !!b.dataset.wide }); });
   $$('[data-board]').forEach(b => { b.onclick = () => go('ranks', { board: b.dataset.board, bdate: t }); });
   const move = n => { let x; if (daily) x = addDays(S.bdate, n); else { const m = parse(`${S.bdate.slice(0, 7)}-15`); m.setMonth(m.getMonth() + n); x = `${m.getFullYear()}-${String(m.getMonth() + 1).padStart(2, '0')}-15`; } go('ranks', { bdate: x > t ? t : x }); };
   $('#b-prev').onclick = () => move(-1); $('#b-next').onclick = () => move(1);
@@ -390,6 +400,7 @@ function wirePic(photo, p, set) {
 const needPic = photo => { if (!photo) throw new Error('Add your picture first. Take a selfie or choose one from your gallery.'); };
 const needPhone = () => { const tel = readPhone($('#ph-n').value, $('#ph-c').value); if (!tel) throw new Error('Check your WhatsApp number and country.'); return tel; };
 
+const WHO_SEES = () => `<p class="quiet">${esc(S.me.coach_name ? coachName(S.me.coach_name) : 'Your coach')} and TERA's founder can see what you log. Other clients can't.</p>`;
 // The client's own picture and what others see
 async function meSheet(d) {
   const mine = (await api.list('board_prefs', { uid: d.u }))[0], canLose = d.target.weight_board !== false, gain = d.target.goal === 'gain'; let photo = d.profile.photo || null;
@@ -399,7 +410,7 @@ async function meSheet(d) {
       <p class="quiet">Other clients see your name, picture and points on the leaderboard.</p>
       <label class="tick2"><input type="checkbox" id="j-points" ${mine?.points === false ? '' : 'checked'}><span><b>Show me on the points boards</b><small>Untick to hide yourself</small></span></label>
       ${canLose ? `<fieldset class="sexes"><legend>Show my weight progress too?</legend>${[['yes', 'Yes'], ['no', 'No']].map(([k, n]) => `<label><input type="radio" name="wt" value="${k}" required ${mine && (mine.weight ? 'yes' : 'no') === k ? 'checked' : ''}><span>${n}</span></label>`).join('')}<p class="quiet">Others see the % you ${gain ? 'gained' : 'lost'} this month. Never your weight in kg.</p></fieldset>` : ''}
-      <button class="btn big">Save</button><p class="quiet">You can change this any time.</p></form>`);
+      <button class="btn big">Save</button><p class="quiet">You can change this any time.</p>${WHO_SEES()}</form>`);
   wirePic(photo, d.profile, p => { photo = p; });
   $('#me-f').onsubmit = e => { e.preventDefault(); busy($('#me-f .btn.big'), async () => {
     const tel = needPhone(); needPic(photo);
@@ -577,22 +588,29 @@ function tapeSheet(d, week, date) {
 
 // ------------------------------------------------------------ coach
 async function clients(live) {
-  const t = today(), [people, weights, tapes, meals, water, steps] = await Promise.all([api.profiles(), api.list('weights'), api.list('measurements'), api.list('meals', { since: addDays(t, -1) }), api.list('water', { since: t }), api.list('steps', { since: addDays(t, -1) })]);
+  const t = today(), [coaches, people, weights, tapes, meals, water, steps] = await Promise.all([S.founder ? api.team() : [], api.profiles(), api.list('weights'), api.list('measurements'), api.list('meals', { since: addDays(t, -1) }), api.list('water', { since: t }), api.list('steps', { since: addDays(t, -1) })]);
   if (!live()) return;
-  const rows = people.filter(p => p.id !== S.user.id).map(p => {
+  const staff = new Set([S.user.id, ...coaches.map(c => c.user_id)]), every = people.filter(p => !staff.has(p.id));
+  if (!['mine', 'all', 'none'].includes(S.show) && !coaches.some(c => c.id === S.show)) S.show = 'mine';
+  const rows = every.filter(p => !S.founder || S.show === 'all' || (S.show === 'none' ? !p.coach_id : p.coach_id === (S.show === 'mine' ? S.me.coach_id : S.show))).map(p => {
     const w = by(weights.filter(x => x.user_id === p.id), 'date'), m = meals.filter(x => x.user_id === p.id && x.date === t), c = bodyChange(tapes.filter(x => x.user_id === p.id));
     return { p, m, steps: [t, addDays(t, -1)].map(x => steps.find(s => s.user_id === p.id && s.date === x)?.steps), ml: water.find(x => x.user_id === p.id && x.date === t)?.ml, inches: c.total, kg: w.length > 1 ? num(w[0].kg) - num(w[w.length - 1].kg) : null, weighed: w.some(x => x.date === t) };
   }).sort((a, b) => a.m.length - b.m.length || (a.p.full_name || '').localeCompare(b.p.full_name || ''));
-  const quiet = rows.filter(r => r.p.start_date && !r.m.length).length;
-  app.innerHTML = `<header class="hero race">${LANES}<div class="who"><b>Coach</b><button class="link" id="out">Sign out</button></div><h1>${rows.length} client${rows.length === 1 ? '' : 's'}</h1><p>${quiet ? `${quiet} ${quiet === 1 ? 'has' : 'have'} no meals logged today, shown first.` : 'Everyone has logged a meal today.'}</p><button class="btn gold" id="to-ranks">${ICON.crown}Leaderboard</button></header>
-    <section class="list">${rows.map(r => `<button data-client="${esc(r.p.id)}">${face({ name: r.p.full_name || r.p.email || '?', photo: r.p.photo, flag: r.p.flag })}<span class="what"><b>${esc(r.p.full_name || r.p.email)}</b><small>${!r.p.start_date ? 'Signed up, not set up yet' : `${r.m.length ? `${r.m.length} meals, ${int(sum(r.m, 'kcal'))} kcal · ${macros(totals(r.m))}` : 'No meals today'} · ${r.ml ? `${litres(r.ml)} water` : 'no water'} · ${r.steps[0] ? `${int(r.steps[0])} steps` : r.steps[1] ? `${int(r.steps[1])} steps yesterday` : 'no steps'} · ${r.weighed ? 'weighed in' : 'no weigh-in'}`}</small></span>
-      <span class="nums"><b>${r.kg === null ? '–' : `${r.kg >= 0 ? '−' : '+'}${f1(Math.abs(r.kg))} kg`}</b><small>${r.inches === null ? '' : `${r.inches >= 0 ? '−' : '+'}${f1(Math.abs(r.inches))} in`}</small></span></button>`).join('') || '<p class="quiet">No clients yet. Send them this page\'s link to sign up.</p>'}</section>`;
-  wireTop({}); $('#to-ranks').onclick = () => go('ranks', { board: 'month', bdate: today() });
+  const quiet = rows.filter(r => r.p.start_date && !r.m.length).length, lost = S.founder ? every.filter(p => !p.coach_id).length : 0, nameOf = id => coaches.find(c => c.id === id)?.name;
+  const opts = S.founder ? [['mine', 'My clients'], ['all', 'Everyone in TERA'], ...(lost || S.show === 'none' ? [['none', `No coach yet (${lost})`]] : []), ...coaches.filter(c => c.id !== S.me.coach_id).map(c => [c.id, `${coachName(c.name)}'s clients`])] : [];
+  app.innerHTML = `<header class="hero race">${LANES}<div class="who"><button class="mebtn" id="my-card" aria-label="My name and picture">${face({ name: S.me.coach_name || 'Coach', photo: S.me.coach_photo })}<span><b>${esc(coachName(S.me.coach_name))}</b>${S.founder ? '<small>Founder</small>' : ''}</span></button><button class="link" id="out">Sign out</button></div><h1>${rows.length} client${rows.length === 1 ? '' : 's'}</h1><p>${!rows.length ? 'Share your invite link to add the first one.' : quiet ? `${quiet} ${quiet === 1 ? 'has' : 'have'} no meals logged today, shown first.` : 'Everyone has logged a meal today.'}</p>
+      <div class="coachbar"><button class="btn gold" id="invite">Invite clients</button><button class="btn line" id="to-ranks">${ICON.crown}Leaderboard</button>${S.founder ? '<button class="btn line" id="to-team">Coaches</button>' : ''}</div></header>
+    ${lost && S.show !== 'none' ? `<button class="news" id="see-lost"><b>${lost} ${lost === 1 ? 'person has' : 'people have'} no coach yet</b><span>See who</span></button>` : ''}
+    ${S.founder ? `<section class="pick"><label for="whose">Show</label><select id="whose">${opts.map(([k, l]) => `<option value="${esc(k)}" ${k === S.show ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></section>` : ''}
+    <section class="list">${rows.map(r => `<button data-client="${esc(r.p.id)}">${face({ name: r.p.full_name || r.p.email || '?', photo: r.p.photo, flag: r.p.flag })}<span class="what"><b>${esc(r.p.full_name || r.p.email)}</b>${S.show === 'all' ? `<small class="by">${r.p.coach_id ? esc(coachName(nameOf(r.p.coach_id))) : 'No coach yet'}</small>` : ''}<small>${!r.p.start_date ? 'Signed up, not set up yet' : `${r.m.length ? `${r.m.length} meals, ${int(sum(r.m, 'kcal'))} kcal · ${macros(totals(r.m))}` : 'No meals today'} · ${r.ml ? `${litres(r.ml)} water` : 'no water'} · ${r.steps[0] ? `${int(r.steps[0])} steps` : r.steps[1] ? `${int(r.steps[1])} steps yesterday` : 'no steps'} · ${r.weighed ? 'weighed in' : 'no weigh-in'}`}</small></span>
+      <span class="nums"><b>${r.kg === null ? '–' : `${r.kg >= 0 ? '−' : '+'}${f1(Math.abs(r.kg))} kg`}</b><small>${r.inches === null ? '' : `${r.inches >= 0 ? '−' : '+'}${f1(Math.abs(r.inches))} in`}</small></span></button>`).join('') || '<p class="quiet">No clients here yet.</p>'}</section>`;
+  wireTop({}); $('#my-card').onclick = () => coachSheet({ id: S.me.coach_id, name: S.me.coach_name, photo: S.me.coach_photo, code: S.me.coach_code }); $('#invite').onclick = () => inviteSheet(S.me.coach_name, S.me.coach_code);
+  if ($('#to-team')) $('#to-team').onclick = () => go('team'); if ($('#see-lost')) $('#see-lost').onclick = () => { S.show = 'none'; go('today'); }; if ($('#whose')) $('#whose').onchange = e => { S.show = e.target.value; render(); }; $('#to-ranks').onclick = () => go('ranks', { board: 'month', bdate: today() });
   $$('[data-client]').forEach(b => { b.onclick = () => go('today', { client: b.dataset.client, date: today() }); });
 }
 
-function settings(d) {
-  const p = d.profile, t = d.target;
+async function settings(d) {
+  const p = d.profile, t = d.target, coaches = S.founder ? await api.team() : [];
   openSheet(`<h2>${esc(p.full_name || p.email)}</h2>${p.phone ? `<p>WhatsApp: <a class="link" href="https://wa.me/${esc(p.phone.slice(1))}" target="_blank" rel="noopener">${esc(p.phone)}</a></p>` : '<p class="quiet">No WhatsApp number yet. TeraLog asks for it next time this client opens the app.</p>'}<form id="set-f">
     <label for="s-kcal"><span><b>Calories a day</b></span><input id="s-kcal" type="number" inputmode="numeric" min="800" max="5000" value="${t.kcal ?? ''}"></label>
     <label for="s-prot"><span><b>Protein a day (g)</b></span><input id="s-prot" type="number" inputmode="numeric" min="20" max="400" value="${t.protein_g ?? ''}"></label>
@@ -605,7 +623,8 @@ function settings(d) {
     <label for="s-way"><span><b>Goal</b><small>Changes the tips and the weight board</small></span><select id="s-way">${[['lose', 'Lose weight'], ['gain', 'Gain weight']].map(([k, n]) => `<option value="${k}" ${k === (t.goal || 'lose') ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
     <label for="s-goal"><span><b>Goal weight (kg)</b></span><input id="s-goal" type="number" inputmode="decimal" step="0.1" min="20" max="400" value="${p.goal_weight ?? ''}"></label>
     <label for="s-start"><span><b>Start date</b><small>Week numbers count from here</small></span><input id="s-start" type="date" value="${esc(p.start_date || today())}"></label>
-    <label for="s-ai"><span><b>Meal photo reader</b><small>Each photo costs you a little. Turn on for paying clients.</small></span><input id="s-ai" type="checkbox" ${t.photo_reader ? 'checked' : ''}></label>
+    ${S.founder ? `<label for="s-ai"><span><b>Meal photo reader</b><small>Each photo costs you a little. Turn on for paying clients.</small></span><input id="s-ai" type="checkbox" ${t.photo_reader ? 'checked' : ''}></label>
+    <label for="s-coach"><span><b>Coach</b><small>Who looks after this client</small></span><select id="s-coach">${p.coach_id ? '' : '<option value="">No coach yet</option>'}${coaches.map(c => `<option value="${esc(c.id)}" ${c.id === p.coach_id ? 'selected' : ''}>${esc(coachName(c.name))}</option>`).join('')}</select></label>` : ''}
     <label for="s-board"><span><b>Weight leaderboard</b><small>Turn off to keep this client out, for example if pregnant</small></span><input id="s-board" type="checkbox" ${t.weight_board === false ? '' : 'checked'}></label>
     <label for="s-country"><span><b>Country</b><small>Only products sold there are suggested</small></span><select id="s-country">${Object.entries(COUNTRIES).map(([k, n]) => `<option value="${k}" ${k === d.country ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
     <fieldset><legend><b>Things to avoid</b><small>Tips and products leave these out</small></legend>${AVOID.map(([k, l]) => `<label class="tick"><input type="checkbox" data-avoid="${k}" ${(t.avoid || []).includes(k) ? 'checked' : ''}><span>${l}</span></label>`).join('')}</fieldset>
@@ -615,7 +634,8 @@ function settings(d) {
   if ($('#s-nopic')) twoTap($('#s-nopic'), async () => { await api.saveProfile({ id: d.u, photo: null }); sheet.close(); toast('Picture deleted'); render(); });
   $('#set-f').onsubmit = e => { e.preventDefault(); busy($('#set-f button'), async () => {
     await api.saveProfile({ id: d.u, goal_weight: num($('#s-goal').value), start_date: $('#s-start').value || null, sex: $('#s-sex').value });
-    await api.save('targets', { user_id: d.u, kcal: num($('#s-kcal').value), protein_g: num($('#s-prot').value), carbs_g: num($('#s-carb').value), fibre_g: num($('#s-fib').value), good_fat_g: num($('#s-good').value), water_ml: num($('#s-water').value) ? Math.round(num($('#s-water').value) * 1000) : null, photo_reader: $('#s-ai').checked, steps_goal: num($('#s-steps').value), weight_board: $('#s-board').checked, goal: $('#s-way').value, country: $('#s-country').value, avoid: $$('[data-avoid]').filter(c => c.checked).map(c => c.dataset.avoid) });
+    await api.save('targets', { user_id: d.u, kcal: num($('#s-kcal').value), protein_g: num($('#s-prot').value), carbs_g: num($('#s-carb').value), fibre_g: num($('#s-fib').value), good_fat_g: num($('#s-good').value), water_ml: num($('#s-water').value) ? Math.round(num($('#s-water').value) * 1000) : null, photo_reader: S.founder ? $('#s-ai').checked : !!t.photo_reader, steps_goal: num($('#s-steps').value), weight_board: $('#s-board').checked, goal: $('#s-way').value, country: $('#s-country').value, avoid: $$('[data-avoid]').filter(c => c.checked).map(c => c.dataset.avoid) });
+    const to = S.founder && $('#s-coach').value; if (to && to !== p.coach_id) await api.moveClient(d.u, to);
     sheet.close(); toast('Saved'); render();
   }); };
 }
@@ -641,6 +661,61 @@ function deleteClient(d) {
   }); };
 }
 
+// The link and message a coach sends to new clients
+function inviteSheet(name, code) {
+  const link = inviteLink(code), text = `Hi! This is my TeraLog link. Open it, sign in with your email, and you can start logging your meals, weight and inches with me: ${link}`;
+  openSheet(`<h2>${name === S.me.coach_name ? 'Your invite link' : `${esc(coachName(name))}'s invite link`}</h2>${code ? `<p>Anyone new who joins with this link becomes ${name === S.me.coach_name ? 'your' : `${esc(coachName(name))}'s`} client.</p><p class="linkbox" id="the-link">${esc(link)}</p>
+    <div class="stack"><button class="btn big" id="copy-l">Copy link</button><a class="btn line big" href="https://wa.me/?text=${encodeURIComponent(text)}" target="_blank" rel="noopener">Send on WhatsApp</a></div>` : '<p>The founder needs to give you a link name first.</p>'}`);
+  if (code) $('#copy-l').onclick = () => busy($('#copy-l'), async () => {
+    try { await navigator.clipboard.writeText(link); toast('Link copied'); } catch { getSelection().selectAllChildren($('#the-link')); throw new Error("Couldn't copy by itself. The link is selected, so copy it from there."); }
+  });
+}
+const CODE = v => { const c = v.trim().toLowerCase().replace(/[^a-z0-9]/g, ''); if (c.length < 2 || c.length > 20) throw new Error('The link name needs 2 to 20 letters or numbers.'); return c; };
+// A coach's name, picture and link. Coaches open their own, the founder can open everyone's
+function coachSheet(c) {
+  let photo = c.photo || null; const own = c.id === S.me.coach_id;
+  openSheet(`<h2>${own ? 'My details' : esc(coachName(c.name))}</h2><form id="coach-f">${picBox}
+    <label class="tall" for="c-name">Name<small>Clients see this in the app</small></label><input id="c-name" required maxlength="60" autocomplete="off" value="${esc(c.name || '')}">
+    ${S.founder ? `<label class="tall" for="c-code">Link name<small>The end of the invite link. If you change it, the old link stops working.</small></label><input id="c-code" required maxlength="20" autocapitalize="off" autocomplete="off" spellcheck="false" value="${esc(c.code || '')}">` : ''}
+    <button class="btn big">Save</button></form>
+    ${own ? '' : `<div class="acts"><button class="btn line" id="c-link">Invite link</button><button class="btn line" id="c-see">See clients</button></div>${c.founder ? '' : '<button class="link del" id="c-gone">Remove from team</button>'}`}`);
+  const draw = () => { $('#me-face').innerHTML = face({ name: $('#c-name').value || '?', photo }); }; draw();
+  $$('[data-pic]').forEach(i => { i.onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) busy(null, async () => { photo = await faceShot(f); if ($('#me-face')) draw(); }); }; });
+  $('#coach-f').onsubmit = e => { e.preventDefault(); busy($('#coach-f .btn.big'), async () => {
+    const name = $('#c-name').value.trim(); if (!name) throw new Error('Type a name first.');
+    await api.saveCoach({ id: c.id, name, photo, code: S.founder ? CODE($('#c-code').value) : c.code });
+    S.me = await api.whoAmI(); sheet.close(); toast('Saved'); render();
+  }); };
+  if (own) return;
+  $('#c-link').onclick = () => inviteSheet(c.name, c.code); $('#c-see').onclick = () => { sheet.close(); S.show = c.id; go('today'); };
+  if ($('#c-gone')) $('#c-gone').onclick = () => {
+    openSheet(`<h2>Remove ${esc(coachName(c.name))}?</h2><p>${c.clients ? `${c.clients === 1 ? 'The 1 client moves' : `All ${c.clients} clients move`} to you, with everything they logged.` : 'This coach has no clients.'} ${esc(coachName(c.name))} can't open any client's data after this, and the invite link stops working.</p><div class="stack"><button class="btn big danger" id="gone-y">Remove coach</button><button class="btn line big" id="gone-n2">Keep</button></div>`);
+    $('#gone-n2').onclick = () => sheet.close();
+    $('#gone-y').onclick = () => busy($('#gone-y'), async () => { await api.removeCoach(c.id); sheet.close(); toast(`${coachName(c.name)} is removed`); render(); });
+  };
+}
+async function team(live) {
+  const list = await api.team(); if (!live()) return;
+  app.innerHTML = `<header class="hero race">${LANES}<div class="who"><button class="link" id="back">All clients</button><b>Coaches</b><span></span></div><h1>${list.length} coach${list.length === 1 ? '' : 'es'}</h1><p>Each coach sees only their own clients. You see everyone.</p><div class="coachbar"><button class="btn gold" id="add-c">Add a coach</button></div></header>
+    <section class="list">${list.map(c => `<button data-c="${esc(c.id)}">${face({ name: c.name || c.email, photo: c.photo })}<span class="what"><b>${esc(coachName(c.name))}${c.founder ? ' (founder)' : ''}</b><small>${esc(c.email)} · ${c.user_id ? `link name: ${esc(c.code || 'none')}` : "hasn't signed in yet"}</small></span><span class="nums"><b>${c.clients}</b><small>client${c.clients === 1 ? '' : 's'}</small></span></button>`).join('')}</section>`;
+  $('#back').onclick = () => go('today'); $('#add-c').onclick = addCoach;
+  $$('[data-c]').forEach(b => { b.onclick = () => coachSheet(list.find(c => c.id === b.dataset.c)); });
+}
+function addCoach() {
+  openSheet(`<h2>Add a coach</h2><form id="add-f"><label class="tall" for="a-name">Name<small>Clients see this in the app</small></label><input id="a-name" required maxlength="60" autocomplete="off">
+    <label class="tall" for="a-mail">Email<small>They sign in to TeraLog with this</small></label><input id="a-mail" type="email" required autocomplete="off">
+    <label class="tall" for="a-code">Link name<small>The end of their invite link, for example amira</small></label><input id="a-code" required maxlength="20" autocapitalize="off" autocomplete="off" spellcheck="false">
+    <button class="btn big">Add coach</button></form>`);
+  let typed = false; $('#a-code').oninput = () => { typed = true; };
+  $('#a-name').oninput = e => { if (!typed) $('#a-code').value = e.target.value.toLowerCase().replace(/^coach\s+/, '').split(' ')[0].replace(/[^a-z0-9]/g, '').slice(0, 20); };
+  $('#add-f').onsubmit = e => { e.preventDefault(); busy($('#add-f button'), async () => {
+    const c = { name: $('#a-name').value.trim(), email: $('#a-mail').value.trim().toLowerCase(), code: CODE($('#a-code').value) }; if (!c.name) throw new Error('Type a name first.');
+    await api.addCoach(c); render();
+    openSheet(`<h2>${esc(coachName(c.name))} is added</h2><p>Send them the app link and ask them to sign in with <b>${esc(c.email)}</b>. Their client page opens by itself.</p><p class="linkbox">${esc(inviteLink('').slice(0, -1))}</p><p class="quiet">Their own link for clients: ${esc(inviteLink(c.code))}</p><div class="stack"><button class="btn big" id="ok-c">Done</button></div>`);
+    $('#ok-c').onclick = () => sheet.close();
+  }); };
+}
+
 // ------------------------------------------------------------ sign in
 function login() {
   const cover = `<header class="hero race cover">${LANES}${BRAND}<h1>Snap it. Log it. See it shrink.</h1><p>Meals, weight and inches in one place, shared with your coach.</p></header>`;
@@ -651,11 +726,12 @@ function login() {
     return;
   }
   let saved = ''; try { saved = localStorage.getItem('pt-login-email') || ''; } catch { /* private mode */ }
-  app.innerHTML = `${cover}<section class="login"><form id="mail-f"><label for="email">Your email</label><input id="email" type="email" required autocomplete="email" value="${esc(saved)}"><button class="btn big">Send me a code</button><p class="quiet">You only do this once on each phone.</p></form>
+  app.innerHTML = `${cover}<section class="login"><div id="host"></div><form id="mail-f"><label for="email">Your email</label><input id="email" type="email" required autocomplete="email" value="${esc(saved)}"><button class="btn big">Send me a code</button><p class="quiet">You only do this once on each phone.</p></form>
     <form id="code-f" hidden><label for="code">Code we sent to <b id="sent"></b></label><input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="14" required><button class="btn big">Sign in</button><button type="button" class="link" id="redo">Send a new code or change email</button></form></section>`;
+  if (invited()) api.invite(invited()).then(c => { if (c && $('#host')) $('#host').innerHTML = `<div class="host">${face(c)}<span><small>You're joining</small><b>${esc(coachName(c.name))}</b></span></div>`; }).catch(console.error);
   const email = () => $('#email').value.trim().toLowerCase();
   $('#mail-f').onsubmit = e => { e.preventDefault(); busy($('#mail-f button'), async () => {
-    await api.sendCode(email()); try { localStorage.setItem('pt-login-email', email()); } catch { /* private mode */ }
+    await api.sendCode(email(), invited()); try { localStorage.setItem('pt-login-email', email()); } catch { /* private mode */ }
     $('#mail-f').hidden = true; $('#code-f').hidden = false; $('#sent').textContent = email(); $('#code').focus();
   }); };
   $('#redo').onclick = () => { $('#code-f').hidden = true; $('#mail-f').hidden = false; };
@@ -666,12 +742,12 @@ function login() {
 }
 function setup() {
   const p = S.profile, old = !!p?.start_date; let photo = p?.photo || null; // old: already using the app, only the new parts are missing
-  app.innerHTML = `<header class="hero race cover">${LANES}${BRAND}<h1>${old ? 'Finish your profile' : 'Welcome'}</h1><p>${old ? 'Add your picture and number, then carry on. Everything you logged is still here.' : "A few quick things and you're in."}</p></header><section class="login"><form id="start-f">
+  app.innerHTML = `<header class="hero race cover">${LANES}${BRAND}<h1>${old ? 'Finish your profile' : 'Welcome'}</h1><p>${old ? 'Add your picture and number, then carry on. Everything you logged is still here.' : "A few quick things and you're in."}</p></header><section class="login">${S.me.coach_name ? `<div class="host">${face({ name: S.me.coach_name, photo: S.me.coach_photo })}<span><small>Your coach</small><b>${esc(coachName(S.me.coach_name))}</b></span></div>` : ''}<form id="start-f">
     <h2>Your picture</h2>${picBox}<p class="quiet">Other clients see your name, picture and points on the leaderboard.</p>
     <label for="n">Your name</label><input id="n" required maxlength="80" autocomplete="name" value="${esc(p?.full_name)}">
     ${phoneBox(p)}
     ${old ? '' : `<label for="sd">Day you started with your coach</label><input id="sd" type="date" required max="${today()}" value="${today()}">`}
-    <fieldset class="sexes"><legend>You are</legend>${[['female', 'Female'], ['male', 'Male']].map(([k, n]) => `<label><input type="radio" name="sex" value="${k}" required ${p?.sex === k ? 'checked' : ''}><span>${n}</span></label>`).join('')}<p class="quiet">So your 3D body looks right.</p></fieldset><button class="btn big">${old ? 'Save and carry on' : 'Start'}</button></form><button class="link" id="out2">Sign out</button></section>`;
+    <fieldset class="sexes"><legend>You are</legend>${[['female', 'Female'], ['male', 'Male']].map(([k, n]) => `<label><input type="radio" name="sex" value="${k}" required ${p?.sex === k ? 'checked' : ''}><span>${n}</span></label>`).join('')}<p class="quiet">So your 3D body looks right.</p></fieldset>${WHO_SEES()}<button class="btn big">${old ? 'Save and carry on' : 'Start'}</button></form><button class="link" id="out2">Sign out</button></section>`;
   wirePic(photo, p, x => { photo = x; });
   $('#out2').onclick = () => api.signOut();
   $('#start-f').onsubmit = e => { e.preventDefault(); busy($('#start-f .btn.big'), async () => {
@@ -688,9 +764,11 @@ if (!DEMO && 'serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('message', e => { if (S.user && !S.coach) { open(e.data?.view); sheet.close(); render(); } });
 }
 async function enter(user) {
-  Object.assign(S, { user, coach: false, profile: null, client: null, view: 'today', date: today(), days: 10, kind: 'meal', board: 'month', bdate: today(), prev: null, rankText: '' });
+  Object.assign(S, { user, coach: false, profile: null, client: null, me: {}, founder: false, show: 'mine', wide: false, view: 'today', date: today(), days: 10, kind: 'meal', board: 'month', bdate: today(), prev: null, rankText: '' });
   if (user && !S.coach) open(location.hash.slice(1));
-  if (user) { S.coach = await api.isCoach(); S.profile = await api.profile(user.id); }
+  if (!user) return;
+  if (invited()) { try { await api.joinCoach(invited()); keepInvite(''); } catch (e) { console.error(e); } } // no effect for anyone who already has a coach
+  [S.me, S.profile] = await Promise.all([api.whoAmI(), api.profile(user.id)]); S.founder = S.me.role === 'founder'; S.coach = S.me.role !== 'client';
 }
 api.onAuth(async u => { if ((u?.id || null) === (S.user?.id || null)) return; try { await enter(u); } catch (e) { toast(e.message, true); } scrollTo(0, 0); render(); });
 // Left open overnight: move on to the new day when they come back

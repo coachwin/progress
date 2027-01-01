@@ -251,3 +251,8 @@ input[type=checkbox], input[type=radio], #s-ai, #s-board, .tick input, .tick2 in
 .av { position: relative; display: inline-grid; justify-items: center; align-content: start; } .flag { font: 20px/1 "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; margin-top: -9px; position: relative; } .mebtn .flag { font-size: 15px; margin-top: -7px; } .mepic .flag { font-size: 30px; margin-top: -14px; }
 .mepic > div { display: grid; gap: 8px; flex: 1; } .mepic .btn { margin: 0; } .phone { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 8px; margin-top: 6px; } .login .mepic label { display: inline-flex; margin: 0; } .login label small { font-weight: 400; }
 .phone { margin-bottom: 14px; } .list .flag, .board .flag, .pod .flag { margin-top: -6px; }
+.mebtn > span:last-child { display: grid; line-height: 1.2; } .mebtn small { color: #cfc8ba; } .by { display: block; color: var(--yellow); } .pod .by { margin: -6px 0 8px; font-size: 12px; overflow-wrap: anywhere; }
+.coachbar { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; } .pick { display: flex; align-items: center; gap: 12px; padding-bottom: 0; } .pick label { font-weight: 600; } .pick select { max-width: 320px; }
+.host { display: flex; align-items: center; gap: 14px; padding: 14px; margin-bottom: 20px; border: 1px solid #4a3c22; border-radius: 14px; background: #2b2419; } .host small, .host b { display: block; } .host b { font-size: 18px; }
+.linkbox { background: #26242a; border-radius: 10px; padding: 14px; margin: 14px 0; overflow-wrap: anywhere; user-select: all; font-weight: 600; } .stack { display: grid; gap: 10px; margin-top: 14px; } #coach-f .btn.big, #add-f .btn.big { margin-top: 18px; }
+.coachbar .btn { margin: 0; } a.btn { text-decoration: none; }
